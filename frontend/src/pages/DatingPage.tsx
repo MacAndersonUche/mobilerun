@@ -214,10 +214,10 @@ export default function DatingPage() {
     'snapchat',
   ]);
   const [contactAskWhatsappText, setContactAskWhatsappText] = useState(
-    'Would it be easier to chat on WhatsApp? Totally optional - no pressure either way.'
+    'Would it be easier to chat on WhatsApp? Totally optional, no pressure either way.'
   );
   const [contactAskSnapchatText, setContactAskSnapchatText] = useState(
-    'No worries - would Snapchat be easier instead? Totally optional, only if you like.'
+    'No worries. Would Snapchat be easier instead? Totally optional, only if you like.'
   );
   const [dateFlowStats, setDateFlowStats] = useState<{
     chats_active: number;
@@ -260,6 +260,8 @@ export default function DatingPage() {
   >([]);
   const [openerMode, setOpenerMode] = useState<OpenerMode>('templates');
   const [templates, setTemplates] = useState<OpenerTemplate[]>([]);
+  // Unsaved opener library edits must survive the 2.5s status/openers poll.
+  const templatesDirtyRef = useRef(false);
   const [bucketNow, setBucketNow] = useState('morning');
   const [bucketCounts, setBucketCounts] = useState<Record<string, number>>({});
   const [newTemplateText, setNewTemplateText] = useState('');
@@ -268,6 +270,11 @@ export default function DatingPage() {
   const authHeaders = () => ({
     Authorization: `Bearer ${getAuthToken()}`,
   });
+
+  const markTemplatesDirty = (next: OpenerTemplate[]) => {
+    templatesDirtyRef.current = true;
+    setTemplates(next);
+  };
 
   const loadAll = async () => {
     const soft = async <T,>(path: string, fallback: T): Promise<T> => {
@@ -361,7 +368,10 @@ export default function DatingPage() {
       ) {
         setOpenerMode(configRes.opener_mode);
       }
-      setTemplates(openersRes.library?.templates || []);
+      // Do not clobber in-progress opener edits on poll refresh.
+      if (!templatesDirtyRef.current) {
+        setTemplates(openersRes.library?.templates || []);
+      }
       setBucketNow(openersRes.bucket_now || 'morning');
       setBucketCounts(openersRes.bucket_counts || {});
       setActivity(statusRes.data.activity || null);
@@ -618,6 +628,7 @@ export default function DatingPage() {
         },
         { headers: authHeaders() }
       );
+      templatesDirtyRef.current = false;
       setTemplates(next);
       await loadAll();
     } catch (e: unknown) {
@@ -1181,9 +1192,9 @@ export default function DatingPage() {
         <h3 className="text-lg font-semibold">Reply persona & date flow</h3>
         <p className="text-xs text-mute">
           AI replies to existing chats. After a warm chat window, one polite
-          public-place invite - never stay-over / his home. After she agrees a
+          public-place invite, never stay-over / his home. After she agrees a
           date, ask WhatsApp first (then Snapchat if she declines). Then
-          Needs-you handoff. Never auto-message WhatsApp/Snap - you continue
+          Needs-you handoff. Never auto-message WhatsApp/Snap. You continue
           personally.
         </p>
         {dateFlowStats ? (
@@ -1279,7 +1290,7 @@ export default function DatingPage() {
               onChange={(e) => setContactAskEnabled(e.target.checked)}
               aria-label="Contact ask enabled"
             />
-            Contact asks after date agree (WhatsApp → Snap)
+            Contact asks after date agree (WhatsApp then Snap)
           </label>
         </div>
         <label className="block text-sm">
@@ -1331,10 +1342,10 @@ export default function DatingPage() {
           />
         </label>
         <p className="text-xs text-mute">
-          Beyond {radiusMiles} mi → suggest meeting in {homeLocation} (public).
-          Within radius → mutually convenient public place. Never suggest
-          staying over. Decline first channel → ask second once; decline again or
-          ignore → hand off.
+          Beyond {radiusMiles} mi, suggest meeting in {homeLocation} (public).
+          Within radius, mutually convenient public place. Never suggest
+          staying over. Decline first channel, ask second once; decline again or
+          ignore, hand off.
         </p>
         <button
           onClick={saveConfig}
@@ -1351,8 +1362,8 @@ export default function DatingPage() {
           Opener library ({enabledCount} active)
         </h3>
         <p className="text-xs text-mute">
-          Pick 2-50 active. Slots use Europe/London time: morning before 12:00,
-          afternoon 12:00-17:00, evening after 17:00, plus any-time lines.
+          Pick 2 to 50 active. Slots use Europe/London time: morning before 12:00,
+          afternoon 12:00 to 17:00, evening after 17:00, plus any-time lines.
           Optional {'{name}'} only when the match name is known.
         </p>
         <div className="flex flex-col sm:flex-row gap-2">
@@ -1397,7 +1408,7 @@ export default function DatingPage() {
                     const next = templates.map((x, i) =>
                       i === idx ? { ...x, bucket: e.target.value } : x
                     );
-                    setTemplates(next);
+                    markTemplatesDirty(next);
                   }}
                   aria-label={`Slot for opener ${t.id}`}
                   data-testid={`dating-opener-slot-${t.id}`}
@@ -1416,8 +1427,9 @@ export default function DatingPage() {
                       const next = templates.map((x, i) =>
                         i === idx ? { ...x, enabled: e.target.checked } : x
                       );
-                      setTemplates(next);
+                      markTemplatesDirty(next);
                     }}
+                    data-testid={`dating-opener-enabled-${t.id}`}
                   />
                   enabled
                 </label>
@@ -1439,8 +1451,10 @@ export default function DatingPage() {
                   const next = templates.map((x, i) =>
                     i === idx ? { ...x, text: e.target.value } : x
                   );
-                  setTemplates(next);
+                  markTemplatesDirty(next);
                 }}
+                aria-label={`Text for opener ${t.id}`}
+                data-testid={`dating-opener-text-${t.id}`}
                 className="w-full bg-surface border border-line rounded px-3 py-2 text-sm"
               />
             </div>
@@ -1450,6 +1464,7 @@ export default function DatingPage() {
           type="button"
           disabled={loading}
           onClick={() => saveTemplates(templates)}
+          data-testid="dating-opener-save-library"
           className="px-4 py-2 bg-accent hover:bg-accent-soft disabled:opacity-50 rounded"
         >
           Save library

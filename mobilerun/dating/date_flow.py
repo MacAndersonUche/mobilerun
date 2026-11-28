@@ -25,9 +25,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 DEFAULT_REPLY_PERSONA = (
-    "You are Mac. Keep replies warm and genuine — get to know her, ask about her "
+    "You are Mac. Keep replies warm and genuine. Get to know her, ask about her "
     "day and interests, offer sincere compliments, stay respectful. "
-    "No sexual content, no pressure, no pushiness. Short and natural (1–3 sentences)."
+    "No sexual content, no pressure, no pushiness. Short and natural (1-3 sentences)."
 )
 
 DEFAULT_HOME_LOCATION = "Stoke-on-Trent"
@@ -37,10 +37,10 @@ DEFAULT_INVITE_DAYS_MAX = 7
 DEFAULT_CONTACT_ASK_ORDER = ["whatsapp", "snapchat"]
 DEFAULT_CONTACT_ASK_WHATSAPP = (
     "Would it be easier to chat on WhatsApp? "
-    "Totally optional — no pressure either way."
+    "Totally optional, no pressure either way."
 )
 DEFAULT_CONTACT_ASK_SNAPCHAT = (
-    "No worries — would Snapchat be easier instead? "
+    "No worries. Would Snapchat be easier instead? "
     "Totally optional, only if you like."
 )
 # Legacy combined wording (kept for older configs)
@@ -294,27 +294,51 @@ class DateFlowConfig:
     per_app: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
     def clamp(self) -> "DateFlowConfig":
+        from mobilerun.dating.text_sanitize import strip_em_en_dashes
+
         lo = max(1, int(self.invite_days_min))
         hi = max(lo, int(self.invite_days_max))
         self.invite_days_min = lo
         self.invite_days_max = hi
         self.radius_miles = max(1.0, float(self.radius_miles or DEFAULT_RADIUS_MILES))
         self.home_location = (self.home_location or DEFAULT_HOME_LOCATION).strip()
-        self.reply_persona_prompt = (
-            self.reply_persona_prompt or DEFAULT_REPLY_PERSONA
-        ).strip()
+        self.reply_persona_prompt = strip_em_en_dashes(
+            (self.reply_persona_prompt or DEFAULT_REPLY_PERSONA).strip()
+        )
         self.contact_ask_order = _normalize_contact_order(self.contact_ask_order)
-        self.contact_ask_whatsapp_text = (
-            self.contact_ask_whatsapp_text
-            or self.contact_ask_text
+        self.contact_ask_whatsapp_text = strip_em_en_dashes(
+            (
+                self.contact_ask_whatsapp_text
+                or self.contact_ask_text
+                or DEFAULT_CONTACT_ASK_WHATSAPP
+            ).strip()
             or DEFAULT_CONTACT_ASK_WHATSAPP
-        ).strip() or DEFAULT_CONTACT_ASK_WHATSAPP
-        self.contact_ask_snapchat_text = (
-            self.contact_ask_snapchat_text or DEFAULT_CONTACT_ASK_SNAPCHAT
-        ).strip() or DEFAULT_CONTACT_ASK_SNAPCHAT
-        self.contact_ask_text = (
-            self.contact_ask_text or self.contact_ask_whatsapp_text
-        ).strip() or DEFAULT_CONTACT_ASK
+        )
+        self.contact_ask_snapchat_text = strip_em_en_dashes(
+            (self.contact_ask_snapchat_text or DEFAULT_CONTACT_ASK_SNAPCHAT).strip()
+            or DEFAULT_CONTACT_ASK_SNAPCHAT
+        )
+        self.contact_ask_text = strip_em_en_dashes(
+            (self.contact_ask_text or self.contact_ask_whatsapp_text).strip()
+            or DEFAULT_CONTACT_ASK
+        )
+        # Per-app text overrides
+        cleaned_per: Dict[str, Dict[str, Any]] = {}
+        for pkg, ov in (self.per_app or {}).items():
+            if not isinstance(ov, dict):
+                cleaned_per[pkg] = ov  # type: ignore[assignment]
+                continue
+            row = dict(ov)
+            for key in (
+                "reply_persona_prompt",
+                "contact_ask_whatsapp_text",
+                "contact_ask_snapchat_text",
+                "contact_ask_text",
+            ):
+                if key in row and row[key] is not None:
+                    row[key] = strip_em_en_dashes(str(row[key]))
+            cleaned_per[pkg] = row
+        self.per_app = cleaned_per
         return self
 
     def for_app(self, package_name: str = "") -> "DateFlowConfig":
@@ -512,14 +536,14 @@ def build_invite_text(
     beyond = is_beyond_radius(distance_miles, cfg.radius_miles)
     if beyond:
         text = (
-            f"{prefix}I've really enjoyed chatting — would you fancy meeting up in "
+            f"{prefix}I've really enjoyed chatting. Would you fancy meeting up in "
             f"{cfg.home_location} sometime for a coffee or a bite somewhere public "
             f"(café / restaurant / bar)? Totally fine if not."
         )
     else:
         text = (
-            f"{prefix}I've really enjoyed chatting — want to grab a coffee or a drink "
-            f"somewhere convenient for both of us (public place — café / restaurant / bar)? "
+            f"{prefix}I've really enjoyed chatting. Want to grab a coffee or a drink "
+            f"somewhere convenient for both of us (public place, café / restaurant / bar)? "
             f"No pressure either way."
         )
     return strip_stay_over_wording(text)
@@ -1077,8 +1101,8 @@ class DateFlowManager:
                             else ""
                         )
                         + contact_line
-                        + " AI replies stopped — take over this chat. "
-                        "Do not auto-message WhatsApp/Snap — continue personally."
+                        + " AI replies stopped. Take over this chat. "
+                        "Do not auto-message WhatsApp/Snap; continue personally."
                     ),
                     category="dating_date_flow",
                     meta={

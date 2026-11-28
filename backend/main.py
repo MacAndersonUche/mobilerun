@@ -2880,6 +2880,10 @@ def _dating_user_id(auth: Optional[dict]) -> str:
 
 def _load_opener_library(auth: Optional[dict] = None):
     from mobilerun.dating.openers import merge_with_defaults
+    from mobilerun.dating.text_sanitize import (
+        contains_em_en_dash,
+        strip_em_en_dashes,
+    )
 
     user_id = _dating_user_id(auth)
     user_data = None
@@ -2896,16 +2900,33 @@ def _load_opener_library(auth: Optional[dict] = None):
     mem = dating_mode_state.get("opener_library")
     if isinstance(mem, dict) and mem.get("templates"):
         user_data = mem
-    return merge_with_defaults(user_data), user_id
+    lib = merge_with_defaults(user_data)
+    # One-time migration: strip em/en dashes from saved opener texts.
+    dirty = False
+    for tmpl in lib.templates:
+        if contains_em_en_dash(tmpl.text):
+            tmpl.text = strip_em_en_dashes(tmpl.text)
+            dirty = True
+    if dirty:
+        try:
+            _save_opener_library(lib, auth)
+        except Exception:
+            logger.exception("opener dash migration save failed")
+    return lib, user_id
 
 
 def _save_opener_library(lib, auth: Optional[dict] = None) -> None:
+    from mobilerun.dating.text_sanitize import strip_em_en_dashes
+
     try:
         from storage import save_user_setting
     except ImportError:
         from backend.storage import save_user_setting  # type: ignore
 
     user_id = _dating_user_id(auth)
+    for tmpl in getattr(lib, "templates", []) or []:
+        if getattr(tmpl, "text", None) is not None:
+            tmpl.text = strip_em_en_dashes(str(tmpl.text))
     data = lib.to_dict()
     dating_mode_state["opener_library"] = data
     dating_mode_state["opener_mode"] = lib.opener_mode
@@ -2938,9 +2959,40 @@ def _load_date_flow(auth: Optional[dict] = None):
         logger.exception("load dating_date_flow failed")
     mem = dating_mode_state.get("date_flow")
     raw = mem or stored or {}
-    cfg = DateFlowConfig.from_dict(
+    before = (
         raw.get("config") if isinstance(raw, dict) and "config" in raw else raw
-    )
+    ) or {}
+    cfg = DateFlowConfig.from_dict(before)
+    # One-time migration: clamp() already strips dashes; re-persist when the
+    # owner's saved persona / WhatsApp / Snapchat wording still had them.
+    from mobilerun.dating.text_sanitize import contains_em_en_dash
+
+    migrated = False
+    if isinstance(before, dict):
+        for key in (
+            "reply_persona_prompt",
+            "contact_ask_whatsapp_text",
+            "contact_ask_snapchat_text",
+            "contact_ask_text",
+        ):
+            if contains_em_en_dash(str(before.get(key) or "")):
+                migrated = True
+                break
+        if not migrated:
+            for ov in (before.get("per_app") or {}).values():
+                if not isinstance(ov, dict):
+                    continue
+                for key in (
+                    "reply_persona_prompt",
+                    "contact_ask_whatsapp_text",
+                    "contact_ask_snapchat_text",
+                    "contact_ask_text",
+                ):
+                    if contains_em_en_dash(str(ov.get(key) or "")):
+                        migrated = True
+                        break
+                if migrated:
+                    break
 
     def _push(**kwargs) -> str:
         # Needs-you portal removed — date-flow handoffs no longer enqueue UI items.
@@ -2966,6 +3018,11 @@ def _load_date_flow(auth: Optional[dict] = None):
         _date_flow_mgr.config = cfg
         _date_flow_mgr.push_needs_you = _push
         _date_flow_mgr.on_match_upsert = None
+    if migrated:
+        try:
+            _save_date_flow(_date_flow_mgr, auth)
+        except Exception:
+            logger.exception("date-flow dash migration save failed")
     return _date_flow_mgr
 
 
@@ -2976,6 +3033,8 @@ def _save_date_flow(mgr, auth: Optional[dict] = None) -> None:
         from backend.storage import save_user_setting  # type: ignore
 
     user_id = _dating_user_id(auth)
+    # Ensure persona / contact-ask wording never persist em/en dashes.
+    mgr.config = mgr.config.clamp()
     data = {
         "config": mgr.config.to_dict(),
         "stats": mgr.stats_summary(),
@@ -3154,10 +3213,12 @@ async def update_dating_openers(
                 cleaned[k] = vv
         lib.per_app_mode = cleaned
     if body.templates is not None:
+        from mobilerun.dating.text_sanitize import strip_em_en_dashes
+
         new_tmpls = []
         for t in body.templates:
             tid = (t.id or "").strip() or f"t_{_secrets.token_hex(3)}"
-            text = (t.text or "").strip()
+            text = strip_em_en_dashes((t.text or "").strip())
             if not text:
                 continue
             new_tmpls.append(
@@ -3185,9 +3246,11 @@ async def upsert_opener_template(
 
     from mobilerun.dating.openers import OpenerTemplate, validate_active_bounds
 
+    from mobilerun.dating.text_sanitize import strip_em_en_dashes
+
     lib, _ = _load_opener_library(auth)
     tid = (body.id or "").strip() or f"t_{_secrets.token_hex(3)}"
-    text = (body.text or "").strip()
+    text = strip_em_en_dashes((body.text or "").strip())
     if not text:
         raise HTTPException(status_code=400, detail="text required")
     lib.set_template(

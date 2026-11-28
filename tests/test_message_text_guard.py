@@ -5,7 +5,9 @@ from backend.message_text_guard import (
     allowed_message_texts,
     enforce_message_text,
     extract_user_message_text,
+    strip_em_en_dashes,
 )
+from mobilerun.dating.text_sanitize import contains_em_en_dash
 
 INSTR = "go on whatsapp message precious achalugo and say hi baby"
 
@@ -165,3 +167,31 @@ def test_plan_llm_type_is_sanitized(monkeypatch):
         "exact_allow",
         "casefold_allow",
     )
+
+
+def test_strip_em_en_dashes_natural_punctuation():
+    assert (
+        strip_em_en_dashes("Totally optional — no pressure either way.")
+        == "Totally optional, no pressure either way."
+    )
+    assert (
+        strip_em_en_dashes("No worries — would Snapchat be easier instead?")
+        == "No worries, would Snapchat be easier instead?"
+    )
+    assert strip_em_en_dashes("Short (1–3 sentences).") == "Short (1-3 sentences)."
+    assert not contains_em_en_dash(strip_em_en_dashes("a — b – c — d"))
+
+
+def test_enforce_strips_em_dash_from_outgoing_type():
+    action = {
+        "action": "type",
+        "text": "hey there — how are you",
+        "reason": "Type message",
+    }
+    out = enforce_message_text(
+        action,
+        'message "hey there — how are you" to 3 new profiles on Hily',
+    )
+    assert out["action"] == "type"
+    assert out["text"] == "hey there, how are you"
+    assert not contains_em_en_dash(out["text"])

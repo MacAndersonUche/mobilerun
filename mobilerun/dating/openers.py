@@ -50,12 +50,14 @@ class OpenerTemplate:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "OpenerTemplate":
+        from mobilerun.dating.text_sanitize import strip_em_en_dashes
+
         bucket = str(data.get("bucket") or "any").lower()
         if bucket not in BUCKETS:
             bucket = "any"
         return cls(
             id=str(data.get("id") or ""),
-            text=str(data.get("text") or "").strip(),
+            text=strip_em_en_dashes(str(data.get("text") or "").strip()),
             bucket=bucket,
             enabled=bool(data.get("enabled", True)),
         )
