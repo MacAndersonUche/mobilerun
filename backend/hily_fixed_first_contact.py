@@ -121,6 +121,12 @@ def _blob(tree: str) -> str:
 
 
 def _is_paywall(tree: str) -> bool:
+    """Paid / limit sheets — not the free Major Crush CTA on the MBM composer.
+
+    #127 wrongly added bare 'major crush' here; live MBM copy says
+    'Send Major Crush as a special like…', so the planner Back'd forever
+    and never typed. Pack sheets use Unlock features / prices / bundles.
+    """
     blob = _blob(tree)
     needles = (
         "upgrade to premium",
@@ -130,17 +136,22 @@ def _is_paywall(tree: str) -> bool:
         "subscribe",
         "unlock message",
         "unlock features",
-        "major crush",
-        "major crushes",
         "with no subscription or commitment",
         "top 20 features",
         "big bundle",
     )
-    return any(n in blob for n in needles)
+    if any(n in blob for n in needles):
+        return True
+    # Priced Major Crush packs only (not the free Crush button on MBM)
+    if "major crush" in blob and any(
+        t in blob for t in ("£", "$", "€", "4.99", "12.99", "27.49", "bundle")
+    ):
+        return True
+    return False
 
 
 def _is_message_limit_paywall(tree: str) -> bool:
-    """Full-screen 'Unlock features' / Major Crush pack sheet (message limit)."""
+    """Full-screen 'Unlock features' / priced Major Crush pack sheet."""
     blob = _blob(tree)
     if "unlock features" in blob:
         return True
@@ -349,10 +360,10 @@ def plan_hily_fixed_first_contact(
                     },
                     "hily_fixed_fc_send_retry",
                 )
-            # Still unsent after retry: treat as message limit (owner 28 Nov:
-            # Unlock features / Major Crush packs). Close if paywall is up,
-            # else switch to likes-only — never fail the whole run.
-            if _is_message_limit_paywall(ui_tree) or _is_paywall(ui_tree):
+            # Still unsent after retry: treat as message limit (owner 28 Nov).
+            # Close Unlock-features X only — never the free Major Crush CTA
+            # on the MBM sheet. Then switch to likes-only (never fail).
+            if _is_message_limit_paywall(ui_tree):
                 if not bulk.get("_limit_x_tapped"):
                     bulk["_limit_x_tapped"] = True
                     st["bulk_message_new"] = bulk
@@ -429,47 +440,47 @@ def plan_hily_fixed_first_contact(
             "hily_fixed_fc_sheet_back",
         )
 
-    if _is_paywall(ui_tree):
-        # Unlock-features / Major Crush pack sheet: tap top-left X, then
-        # stop messaging so the parent run can switch to Finder likes.
-        if _is_message_limit_paywall(ui_tree):
-            if not bulk.get("_limit_x_tapped"):
-                bulk["_limit_x_tapped"] = True
-                st["bulk_message_new"] = bulk
-                xy = _paywall_close_xy(ui_tree)
-                return _fp(
-                    {
-                        "action": "tap",
-                        "x": int(xy[0]),
-                        "y": int(xy[1]),
-                        "reason": (
-                            f"Hily Unlock features paywall — tap X, never "
-                            f"Major Crush packs ({planner})"
-                        ),
-                        "planner": planner,
-                        "llm_provider": None,
-                    },
-                    "hily_fixed_fc_limit_close",
-                )
-            bulk["awaiting_sent"] = ""
-            bulk["typed"] = False
-            bulk.pop("_limit_x_tapped", None)
-            _clear_stuck_text(bulk)
+    # Unlock-features pack sheet: tap X then hand off to likes. Never treat
+    # the MBM composer (which mentions free Major Crush) as a paywall.
+    if _is_message_limit_paywall(ui_tree) and not hily_on_mbm(ui_tree):
+        if not bulk.get("_limit_x_tapped"):
+            bulk["_limit_x_tapped"] = True
             st["bulk_message_new"] = bulk
+            xy = _paywall_close_xy(ui_tree)
             return _fp(
                 {
-                    "action": "done",
+                    "action": "tap",
+                    "x": int(xy[0]),
+                    "y": int(xy[1]),
                     "reason": (
-                        f"Hily message limit reached, switched to likes "
-                        f"({done}/{cap} sent) ({planner})"
+                        f"Hily Unlock features paywall — tap X, never "
+                        f"Major Crush packs ({planner})"
                     ),
                     "planner": planner,
                     "llm_provider": None,
-                    "dry_run": bool(dry_run),
-                    "stopped_reason": "message_limit",
                 },
-                "hily_fixed_fc_message_limit",
+                "hily_fixed_fc_limit_close",
             )
+        bulk["awaiting_sent"] = ""
+        bulk["typed"] = False
+        bulk.pop("_limit_x_tapped", None)
+        _clear_stuck_text(bulk)
+        st["bulk_message_new"] = bulk
+        return _fp(
+            {
+                "action": "done",
+                "reason": (
+                    f"Hily message limit reached, switched to likes "
+                    f"({done}/{cap} sent) ({planner})"
+                ),
+                "planner": planner,
+                "llm_provider": None,
+                "dry_run": bool(dry_run),
+                "stopped_reason": "message_limit",
+            },
+            "hily_fixed_fc_message_limit",
+        )
+    if _is_paywall(ui_tree) and not hily_on_mbm(ui_tree):
         return _fp(
             {
                 "action": "press_button",
