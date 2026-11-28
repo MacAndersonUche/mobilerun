@@ -125,6 +125,38 @@ def test_post_open_discover_then_heart_on_empty_deck():
     assert act["fastpath_step"] == "hinge_fixed_fc_photo_heart"
 
 
+def test_executor_tapped_discover_history_reaches_photo_heart():
+    """Live history is 'Tapped \"Discover\" — …', not 'tap(x,y) — …'.
+
+    #127 only matched tap( form → Discover loop, never photo heart.
+    """
+    tree = (FIX / "hinge_empty_tree.xml").read_text(encoding="utf-8")
+    st = {"bulk_message_new": {"done": 0, "typed": False, "_discover_waited": True}}
+    hist = [
+        "Opened Hinge[co.hinge.app]",
+        'Tapped "Discover" — Open Hinge Discover tab (nav xy) '
+        "(hinge_fixed_first_contact_no_llm_handoff)",
+    ]
+    act = plan_hinge_fixed_first_contact(
+        "send 5 first contact messages on hinge",
+        tree,
+        hist,
+        state=st,
+        package="co.hinge.app",
+        dry_run=False,
+        message="hey how are you",
+        target=2,
+    )
+    assert act is not None
+    assert act["action"] == "tap"
+    assert act["fastpath_step"] == "hinge_fixed_fc_photo_heart"
+    assert act["x"] == 937
+    assert act["y"] in (1356, 1528, 1180, 1010, 1680, 1790)
+    assert "photo heart" in (act.get("reason") or "").lower()
+    # Must NOT keep re-issuing Discover
+    assert act["fastpath_step"] != "hinge_open_discover"
+
+
 def test_reopen_requires_fresh_discover_before_heart():
     tree = (FIX / "hinge_empty_tree.xml").read_text(encoding="utf-8")
     st = {
@@ -211,6 +243,28 @@ def test_tap_firewall_allows_discover_nav_on_empty_tree():
     assert out.get("action") == "tap"
     assert out.get("_tap_firewall") == "discover_nav_empty_allow"
     assert (out["x"], out["y"]) == (110, 2195)
+
+
+def test_tap_firewall_allows_photo_heart_on_empty_tree():
+    empty = (FIX / "hinge_empty_tree.xml").read_text(encoding="utf-8")
+    out = guard_tap_action(
+        {
+            "action": "tap",
+            "x": 937,
+            "y": 1356,
+            "reason": (
+                "Hinge Discover photo heart (937, 1356) to open like sheet "
+                "— try 1/6 (hinge_fixed_first_contact_no_llm_handoff)"
+            ),
+            "fastpath_step": "hinge_fixed_fc_photo_heart",
+            "planner": "hinge_fixed_first_contact_no_llm_handoff",
+        },
+        empty,
+        dry_run=False,
+    )
+    assert out.get("action") == "tap"
+    assert out.get("_tap_firewall") == "hinge_photo_heart_empty_allow"
+    assert (out["x"], out["y"]) == (937, 1356)
 
 
 def test_tap_firewall_still_blocks_paid_on_empty_tree():

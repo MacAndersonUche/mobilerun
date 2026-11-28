@@ -764,13 +764,19 @@ def guard_tap_action(
                 "spotlight",
             )
         )
-        # Known free Discover/home nav on empty-tree apps (Hinge Matches/
-        # Discover have no a11y). Keep map/scaled leftmost-H taps working
-        # without a vision round-trip — never paid.
+        # Known free Discover/home nav + photo-heart on empty-tree apps
+        # (Hinge Discover has no a11y). Map/scaled leftmost-H and the
+        # photo-heart ladder must work without a vision round-trip —
+        # never Rose / paid.
         discover_nav = (not paid_hit) and (
             step == "hinge_open_discover"
             or "discover tab" in want_l
             or str(action.get("label") or "").strip().lower() == "discover"
+        )
+        photo_heart = (not paid_hit) and (
+            step == "hinge_fixed_fc_photo_heart"
+            or "photo heart" in want_l
+            or ("like sheet" in want_l and "heart" in want_l and "rose" not in want_l)
         )
         if vision_ok and not paid_hit:
             out = dict(action)
@@ -779,6 +785,10 @@ def guard_tap_action(
         if discover_nav:
             out = dict(action)
             out["_tap_firewall"] = "discover_nav_empty_allow"
+            return out
+        if photo_heart:
+            out = dict(action)
+            out["_tap_firewall"] = "hinge_photo_heart_empty_allow"
             return out
         return {
             "action": "fail",
@@ -903,14 +913,17 @@ def guard_tap_action(
                 "got it",
             )
         )
-        # Hinge Discover leftmost-H nav on sparse/blind trees (no node at
-        # the map/scaled point). Allow without vision — never paid.
+        # Hinge Discover leftmost-H nav + photo-heart on sparse/blind trees
+        # (no node at the map/scaled point). Allow without vision — never paid.
         step = str(action.get("fastpath_step") or "").lower()
         want_l = want.lower()
         discover_nav = (not _paid_tokens_in(blob)) and (
             step == "hinge_open_discover"
             or "discover tab" in want_l
             or str(action.get("label") or "").strip().lower() == "discover"
+        )
+        photo_heart = (not _paid_tokens_in(blob)) and (
+            step == "hinge_fixed_fc_photo_heart" or "photo heart" in want_l
         )
         if vision_ok or free_point:
             out = dict(action)
@@ -921,6 +934,10 @@ def guard_tap_action(
         if discover_nav:
             out = dict(action)
             out["_tap_firewall"] = "discover_nav_empty_allow"
+            return out
+        if photo_heart:
+            out = dict(action)
+            out["_tap_firewall"] = "hinge_photo_heart_empty_allow"
             return out
         # Soft recover — do NOT hard-fail the job (cloud_agent soft path)
         reason = (

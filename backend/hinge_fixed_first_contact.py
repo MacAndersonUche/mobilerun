@@ -334,11 +334,24 @@ def _discover_tab_executed(history: List[str]) -> bool:
     A Discover tap on the launcher / PhonePilot screen before open must not
     count (28 Nov 2026 task_dde81c: tap(105,2196) on PhonePilot, then Hinge
     opened on Matches and the heart ladder never left Matches).
+
+    Executor history is usually ``Tapped "Discover" — Open Hinge Discover
+    tab…`` (label present), not ``tap(x,y) — …``. #127 only matched the
+    ``tap(`` form, so post-open Discover never counted and the photo-heart
+    ladder never ran.
     """
     start = _last_hinge_open_idx(history) + 1
     for h in (history or [])[start:]:
         hl = str(h).lower()
-        if hl.startswith("tap(") and "discover tab" in hl:
+        # Executor: Tapped "Discover" — Open Hinge Discover tab (nav xy)
+        if 'tapped "discover"' in hl or "tapped 'discover'" in hl:
+            return True
+        # Planner/test form: tap(110,2195) — Open Hinge Discover tab …
+        if hl.startswith("tap(") and (
+            "discover tab" in hl or "open hinge discover" in hl
+        ):
+            return True
+        if "hinge_open_discover" in hl and (hl.startswith("tap(") or "tapped" in hl):
             return True
     return False
 
