@@ -316,6 +316,33 @@ def boo_on_deck(tree: str) -> bool:
     return (has_like or has_card) and no_composer
 
 
+def boo_looks_like_splash(tree: str) -> bool:
+    """Sparse Boo FG right after launch — wait, never Back (Back closes the app)."""
+    if PKG not in _pkg(tree):
+        return False
+    if boo_on_deck(tree) or boo_on_message_composer(tree):
+        return False
+    nodes = _parse_compact_nodes(tree)
+    if len(nodes) > 8:
+        return False
+    blob = _blob(tree)
+    if any(
+        w in blob
+        for w in (
+            "rate",
+            "not now",
+            "permission",
+            "don't allow",
+            "dont allow",
+            "update",
+            "google play",
+            "enjoying",
+        )
+    ):
+        return False
+    return True
+
+
 def boo_on_message_composer(tree: str) -> bool:
     """Boo direct message composer opened from discovery card paper-plane arrow."""
     nodes = _parse_compact_nodes(tree)
@@ -595,6 +622,9 @@ def plan_boo_fixed_run(
         if phase == "message":
             if boo_on_deck(ui_tree):
                 fr["recover"] = 0
+                fr["splash_waits"] = 0
+                fr["open_waits"] = 0
+                fr["_opened"] = True
                 sig = boo_card_sig(ui_tree)
                 done_sigs = fr.setdefault("done_sigs", [])
                 if sig and sig in done_sigs:
@@ -619,6 +649,21 @@ def plan_boo_fixed_run(
                             y=xy[1],
                         )
             elif PKG in pk:
+                fr.pop("open_waits", None)
+                fr["_opened"] = True
+                # Splash first: handle_interrupt would Back on an unknown sparse
+                # screen and close Boo during launch (live "Could not open Boo").
+                if boo_looks_like_splash(ui_tree):
+                    splash_waits = int(fr.get("splash_waits") or 0)
+                    if splash_waits < 4:
+                        fr["splash_waits"] = splash_waits + 1
+                        return _act(
+                            "wait",
+                            "boo_splash_wait",
+                            f"{NAME}: app open, waiting for the discovery deck",
+                            seconds=1.5,
+                            delay_s=1.5,
+                        )
                 ia = handle_interrupt(ui_tree, fr, text, PLANNER, **kw)
                 if ia:
                     return ia
@@ -635,12 +680,32 @@ def plan_boo_fixed_run(
                 fr["msg_end"] = "could not return to deck"
                 fr["phase"] = phase = "likes"
             else:
+                # FLAG_SECURE splash: a11y often still shows launcher/other
+                # packages for a few seconds after a successful open. Waiting
+                # (not re-issuing open_app) keeps Boo from being restarted.
+                open_waits = int(fr.get("open_waits") or 0)
+                if fr.get("_opened") and open_waits < 4:
+                    fr["open_waits"] = open_waits + 1
+                    return _act(
+                        "wait",
+                        "boo_open_wait",
+                        f"{NAME}: waiting for the app to finish opening",
+                        seconds=2.0,
+                        delay_s=2.0,
+                    )
                 r = int(fr.get("recover") or 0) + 1
                 fr["recover"] = r
+                fr["open_waits"] = 0
                 if r > MAX_RECOVER:
                     return _act("fail", "boo_lost", f"Could not open {NAME}")
+                fr["_opened"] = True
                 return _act(
-                    "open_app", "boo_open", f"Open {NAME}", app=NAME, package=PKG
+                    "open_app",
+                    "boo_open",
+                    f"Open {NAME}",
+                    app=NAME,
+                    package=PKG,
+                    open_mode="launch_intent",
                 )
         if phase == "likes" and not max_likes:
             return done(fr.get("msg_end") or "finished")
@@ -665,6 +730,9 @@ def plan_boo_fixed_run(
             return ia
     if boo_on_deck(ui_tree):
         fr["recover"] = 0
+        fr["splash_waits"] = 0
+        fr["open_waits"] = 0
+        fr["_opened"] = True
         fr.pop("match", None)
         sig = boo_card_sig(ui_tree)
         if fr.get("awaiting"):
@@ -703,6 +771,18 @@ def plan_boo_fixed_run(
     _drop(fr)
     if dry_run:
         return None
+    if boo_looks_like_splash(ui_tree):
+        splash_waits = int(fr.get("splash_waits") or 0)
+        if splash_waits < 4:
+            fr["splash_waits"] = splash_waits + 1
+            fr["_opened"] = True
+            return _act(
+                "wait",
+                "boo_splash_wait",
+                f"{NAME}: app open, waiting for the discovery deck",
+                seconds=1.5,
+                delay_s=1.5,
+            )
     ia = handle_interrupt(ui_tree, fr, text, PLANNER, **kw)
     if ia:
         if not str(ia.get("fastpath_step") or "").endswith("_int_back"):
@@ -718,7 +798,27 @@ def plan_boo_fixed_run(
             f"{NAME}: could not get back to the cards after {MAX_RECOVER} tries ({likes} likes)",
         )
     if PKG not in pk:
-        return _act("open_app", "boo_open", f"Open {NAME}", app=NAME, package=PKG)
+        open_waits = int(fr.get("open_waits") or 0)
+        if fr.get("_opened") and open_waits < 4:
+            fr["open_waits"] = open_waits + 1
+            return _act(
+                "wait",
+                "boo_open_wait",
+                f"{NAME}: waiting for the app to finish opening",
+                seconds=2.0,
+                delay_s=2.0,
+            )
+        fr["open_waits"] = 0
+        fr["_opened"] = True
+        return _act(
+            "open_app",
+            "boo_open",
+            f"Open {NAME}",
+            app=NAME,
+            package=PKG,
+            open_mode="launch_intent",
+        )
+    fr.pop("open_waits", None)
     return _act(
         "press_button", "boo_back", f"{NAME}: Back toward the cards", button="back"
     )

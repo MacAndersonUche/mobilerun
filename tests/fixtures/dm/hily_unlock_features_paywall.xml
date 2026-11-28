@@ -1,0 +1,12 @@
+<hierarchy windows="1" nodes="12" partial="false" empty="false" mode="compact" packages="com.hily.app">
+<w id="active" t="active" p="com.hily.app" f="1" kids="1">
+ <n d="Close" cls="ImageView" c="1" xy="74,160" b="40,120,110,200"/>
+ <n d="envelope" cls="ImageView" xy="540,700" b="440,600,640,800"/>
+ <n t="Unlock features" cls="TextView" xy="540,950" b="200,900,880,1000"/>
+ <n t="with no subscription or commitment" cls="TextView" xy="540,1050" b="180,1020,900,1080"/>
+ <n t="1 Major Crush £4.99" cls="Button" c="1" xy="540,1300" b="100,1240,980,1360"/>
+ <n t="5 Major Crushes £12.99" cls="Button" c="1" xy="540,1450" b="100,1390,980,1510"/>
+ <n t="25 Major Crushes £27.49" cls="Button" c="1" xy="540,1600" b="100,1540,980,1660"/>
+ <n t="Top 20 Features BIG BUNDLE £27.49" cls="Button" c="1" xy="540,1750" b="100,1690,980,1810"/>
+</w>
+</hierarchy>

@@ -26,6 +26,11 @@ def test_fg_matches_open_target():
     assert not _fg_matches_open_target("WhatsApp", "com.android.systemui")
     assert not _fg_matches_open_target("WhatsApp", "com.android.keyguard")
     assert not _fg_matches_open_target("WhatsApp", "com.android.launcher3")
+    # Boo must not false-match Facebook (substring "boo" inside "facebook")
+    assert _fg_matches_open_target("Boo", "enterprises.dating.boo")
+    assert not _fg_matches_open_target("Boo", "com.facebook.katana")
+    assert not _fg_matches_open_target("Boo", "com.hily.app")
+    assert not _fg_matches_open_target("Boo", "com.sec.android.app.launcher")
 
 
 def test_rpc_ok_alone_does_not_count_as_opened_on_systemui():

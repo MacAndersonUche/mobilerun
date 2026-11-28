@@ -1653,10 +1653,20 @@ def _fg_matches_open_target(app_name: str, fg_package: str) -> bool:
         and "selfhosted" not in app_l
     ):
         return False
-    if app_l.startswith("com.") or app_l.startswith("ai."):
+    if app_l.startswith("com.") or app_l.startswith("ai.") or app_l.startswith("co."):
         if app_l == fg or app_l in fg:
             return True
-    if app_l.replace(" ", "") in fg.replace(".", ""):
+    # Known short labels that are substrings of other packages (boo ⊂ facebook).
+    # Match only a whole dotted package segment, never a mid-token hit.
+    app_compact = app_l.replace(" ", "")
+    fg_parts = [p for p in fg.replace("_", ".").split(".") if p]
+    if app_compact == "boo" or app_l == "boo":
+        return (
+            "enterprises.dating.boo" in fg or fg.endswith(".boo") or "boo" in fg_parts
+        )
+    if len(app_compact) <= 3:
+        return app_compact in fg_parts
+    if app_compact in fg.replace(".", ""):
         return True
     if "whatsapp" in app_l and "whatsapp" in fg:
         return True
