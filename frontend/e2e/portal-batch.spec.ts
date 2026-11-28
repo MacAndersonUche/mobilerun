@@ -138,7 +138,8 @@ test.describe('portal batch', () => {
     await page.goto('/');
     const tiles = page.getByTestId('home-nav-tiles');
     await expect(tiles).toBeVisible({ timeout: 15000 });
-    await expect(tiles.getByRole('link', { name: /Dating/i })).toBeVisible();
+    await expect(tiles.getByRole('link', { name: /^Dating/i })).toBeVisible();
+    await expect(tiles.getByRole('link', { name: /^Workflows/i })).toBeVisible();
     await expect(tiles.getByRole('link', { name: /Social/i })).toBeVisible();
     await expect(tiles.getByRole('link', { name: /Tasks/i })).toBeVisible();
     await expect(tiles.getByRole('link', { name: /Devices/i })).toBeVisible();

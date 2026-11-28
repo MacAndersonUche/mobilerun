@@ -6,6 +6,7 @@ import {
   Smartphone,
   MessageCircle,
   History,
+  CalendarClock,
   ChevronRight,
   ExternalLink,
 } from 'lucide-react';
@@ -34,6 +35,13 @@ const NAV_TILES: {
     subtitle: 'Auto swipe, first contact, likes',
     icon: Heart,
     accent: 'text-rose-400',
+  },
+  {
+    to: '/workflows',
+    title: 'Workflows',
+    subtitle: 'Named app sets to run or schedule',
+    icon: CalendarClock,
+    accent: 'text-rose-300',
   },
   {
     to: '/social',

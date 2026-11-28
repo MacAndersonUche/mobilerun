@@ -14,6 +14,7 @@ import {
   Settings,
   History,
   MessageCircle,
+  CalendarClock,
   Menu,
   X,
 } from 'lucide-react';
@@ -27,6 +28,7 @@ import SettingsPage from './pages/SettingsPage';
 import DatingPage from './pages/DatingPage';
 import ChatPage from './pages/ChatPage';
 import SocialPage from './pages/SocialPage';
+import WorkflowsPage from './pages/WorkflowsPage';
 import AuthCallbackPage from './pages/AuthCallbackPage';
 import PairPage from './pages/PairPage';
 import { cn } from './lib/cn';
@@ -48,6 +50,7 @@ function MobileMenu({
   // Devices + Settings live in the bottom nav; keep hamburger for the rest.
   const links = [
     { to: '/dating', icon: Heart, label: 'Dating' },
+    { to: '/workflows', icon: CalendarClock, label: 'Workflows' },
     { to: '/social', icon: MessageCircle, label: 'Social' },
     { to: '/tasks', icon: History, label: 'Tasks' },
     { to: '/chat', icon: MessageCircle, label: 'Chat' },
@@ -156,7 +159,14 @@ function Shell() {
                   {t.label}
                 </NavLink>
               ))}
-              {/* Social stays secondary under Dating */}
+              {/* Workflows + Social stay secondary under Dating */}
+              <Link
+                to="/workflows"
+                className="ml-8 flex items-center gap-2 rounded-xl px-3 py-2 text-xs text-mute hover:bg-surface hover:text-white"
+              >
+                <CalendarClock size={14} />
+                Workflows
+              </Link>
               <Link
                 to="/social"
                 className="ml-8 flex items-center gap-2 rounded-xl px-3 py-2 text-xs text-mute hover:bg-surface hover:text-white"
@@ -193,6 +203,9 @@ function Shell() {
           <Routes>
             <Route path="/" element={<HomePage />} />
             <Route path="/dating" element={<DatingPage />} />
+            <Route path="/workflows" element={<WorkflowsPage />} />
+            <Route path="/schedules" element={<Navigate to="/workflows" replace />} />
+            <Route path="/scheduled" element={<Navigate to="/workflows" replace />} />
             <Route path="/devices" element={<DevicesPage />} />
             <Route path="/history" element={<HistoryPage />} />
             <Route path="/settings" element={<SettingsPage />} />

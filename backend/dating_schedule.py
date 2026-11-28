@@ -1,21 +1,25 @@
-"""Dating run schedules (r44): per-app and combo runs at set times.
+"""Dating run workflows / schedules (r44 + workflows): per-app and combo runs.
 
-A schedule fires the same per-app job chain as Run-page Start
+A workflow fires the same per-app job chain as Run-page Start
 (``dating_run.build_job``): apps run one after another, never in parallel.
 
 Shape (stored in the Settings table under ``user:_scheduler:dating_schedules``)::
 
     {"id", "name", "enabled", "kind": "app"|"combo",
      "items": [{"app": "<package>", "runs": 1, "count": 5}, ...],
+     "run_mode": "schedule"|"once",
+     # schedule (repeat):
      "time": "HH:MM", "days": [0..6] (Mon=0; [] = every day),
+     # once (single run at a London datetime):
+     "run_at": "YYYY-MM-DDTHH:MM" (Europe/London wall time),
      "dry_run": bool, "device_id", "owner",
      "last_fired_key", "last_fired_at", "last_result"}
 
-Times are Europe/London. The StepWorker's 1-minute EventBridge tick calls
-``fire_due``. A slot fires at most once, only within ``FIRE_WINDOW_S`` of its
-time (so creating a schedule after today's time does not fire it), and is
-skipped (and logged) when a run is already active on the device or the phone
-is offline. Caps / paid-tap rules are the job's own (same planners as Start).
+Existing scheduled jobs keep working: missing ``run_mode`` means
+``schedule``. Times are Europe/London. The StepWorker's 1-minute
+EventBridge tick calls ``fire_due``. A slot fires at most once, only
+within ``FIRE_WINDOW_S`` of its time, and is skipped when a run is
+already active on the device or the phone is offline.
 """
 
 from __future__ import annotations
@@ -62,6 +66,11 @@ FIRE_WINDOW_S = 15 * 60
 MAX_RUNS_PER_APP = 10
 MAX_SCHEDULES = 50
 _TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+_RUN_AT_RE = re.compile(
+    r"^(\d{4})-(\d{2})-(\d{2})[T ]([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?"
+)
+RUN_MODE_SCHEDULE = "schedule"
+RUN_MODE_ONCE = "once"
 
 
 def london_tz():
@@ -83,13 +92,73 @@ class ScheduleError(ValueError):
     pass
 
 
+def parse_run_at(raw: Any) -> Optional[datetime]:
+    """Parse a London wall-time run_at string into an aware datetime."""
+    if raw is None:
+        return None
+    if isinstance(raw, datetime):
+        if raw.tzinfo is None:
+            return raw.replace(tzinfo=london_tz())
+        return raw.astimezone(london_tz())
+    s = str(raw).strip()
+    if not s:
+        return None
+    m = _RUN_AT_RE.match(s)
+    if not m:
+        return None
+    y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    h, mi = int(m.group(4)), int(m.group(5))
+    sec = int(m.group(6) or 0)
+    try:
+        return datetime(y, mo, d, h, mi, sec, tzinfo=london_tz())
+    except ValueError:
+        return None
+
+
+def format_run_at(dt: datetime) -> str:
+    loc = dt.astimezone(london_tz()) if dt.tzinfo else dt.replace(tzinfo=london_tz())
+    return loc.strftime("%Y-%m-%dT%H:%M")
+
+
+def default_workflow_name(items: List[Dict[str, Any]]) -> str:
+    """Sensible name from selected dating apps (migration + unnamed saves)."""
+    parts = []
+    for i in items:
+        pkg = i.get("app")
+        label = RUN_APPS.get(pkg, (str(pkg or "app"),))[0].title()
+        parts.append(label)
+    return " + ".join(parts)[:60] or "Workflow"
+
+
+def migrate_schedule(s: Dict[str, Any]) -> Dict[str, Any]:
+    """Ensure legacy schedule rows look like workflows (idempotent)."""
+    out = dict(s)
+    mode = str(out.get("run_mode") or "").strip().lower()
+    if mode not in (RUN_MODE_SCHEDULE, RUN_MODE_ONCE):
+        out["run_mode"] = (
+            RUN_MODE_ONCE
+            if out.get("run_at") and not out.get("time")
+            else RUN_MODE_SCHEDULE
+        )
+    if not str(out.get("name") or "").strip():
+        out["name"] = default_workflow_name(list(out.get("items") or []))
+    if out["run_mode"] == RUN_MODE_ONCE and out.get("run_at"):
+        parsed = parse_run_at(out["run_at"])
+        if parsed:
+            out["run_at"] = format_run_at(parsed)
+            out["time"] = parsed.strftime("%H:%M")
+    elif out["run_mode"] == RUN_MODE_SCHEDULE:
+        out.pop("run_at", None)
+    return out
+
+
 def normalize(
     raw: Dict[str, Any], existing: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
-    """Validate + clean a schedule from the portal. Raises ScheduleError."""
+    """Validate + clean a workflow/schedule from the portal. Raises ScheduleError."""
     if not isinstance(raw, dict):
-        raise ScheduleError("schedule must be an object")
-    base = dict(existing or {})
+        raise ScheduleError("workflow must be an object")
+    base = migrate_schedule(dict(existing or {}))
     items_in = raw.get("items", base.get("items"))
     items: List[Dict[str, Any]] = []
     for it in items_in or []:
@@ -134,30 +203,57 @@ def normalize(
         items.append(item)
     if not items:
         raise ScheduleError("pick at least one app")
+
+    run_mode = (
+        str(raw.get("run_mode", base.get("run_mode") or RUN_MODE_SCHEDULE))
+        .strip()
+        .lower()
+    )
+    if run_mode not in (RUN_MODE_SCHEDULE, RUN_MODE_ONCE):
+        raise ScheduleError("run_mode must be schedule or once")
+
     t = str(raw.get("time", base.get("time")) or "").strip()
-    m = _TIME_RE.match(t)
-    if not m:
-        raise ScheduleError("time must be HH:MM (24h, London time)")
-    t = f"{int(m.group(1)):02d}:{m.group(2)}"
-    days_in = raw.get("days", base.get("days")) or []
-    try:
-        days = sorted({int(d) for d in days_in if 0 <= int(d) <= 6})
-    except (TypeError, ValueError):
-        raise ScheduleError("days must be 0-6 (Mon-Sun)")
-    if len(days) == 7:
+    days_in = raw.get("days", base.get("days"))
+    if days_in is None:
+        days_in = []
+    run_at_raw = raw.get("run_at", base.get("run_at"))
+    run_at_dt: Optional[datetime] = None
+
+    if run_mode == RUN_MODE_ONCE:
+        run_at_dt = parse_run_at(run_at_raw)
+        if run_at_dt is None:
+            # Allow "now" by using current London minute when run_at omitted on create
+            if raw.get("run_at") in (None, "") and not existing:
+                run_at_dt = _now_local().replace(second=0, microsecond=0)
+            else:
+                raise ScheduleError("run_at must be YYYY-MM-DDTHH:MM (London time)")
+        t = run_at_dt.strftime("%H:%M")
         days = []
+    else:
+        m = _TIME_RE.match(t)
+        if not m:
+            raise ScheduleError("time must be HH:MM (24h, London time)")
+        t = f"{int(m.group(1)):02d}:{m.group(2)}"
+        try:
+            days = sorted({int(d) for d in days_in if 0 <= int(d) <= 6})
+        except (TypeError, ValueError):
+            raise ScheduleError("days must be 0-6 (Mon-Sun)")
+        if len(days) == 7:
+            days = []
+
     kind = "app" if len(items) == 1 and items[0]["runs"] == 1 else "combo"
     name = str(raw.get("name", base.get("name")) or "").strip()[:60]
     if not name:
-        name = " + ".join(RUN_APPS[i["app"]][0].title() for i in items)
+        name = default_workflow_name(items)
     out = dict(base)
     out.update(
         {
-            "id": base.get("id") or f"sch_{secrets.token_hex(5)}",
+            "id": base.get("id") or f"wf_{secrets.token_hex(5)}",
             "name": name,
             "enabled": bool(raw.get("enabled", base.get("enabled", True))),
             "kind": kind,
             "items": items,
+            "run_mode": run_mode,
             "time": t,
             "days": days,
             # Portal no longer offers dry-run — never persist / fire as dry.
@@ -166,12 +262,21 @@ def normalize(
             "created_at": int(base.get("created_at") or time.time()),
         }
     )
+    if run_mode == RUN_MODE_ONCE and run_at_dt is not None:
+        out["run_at"] = format_run_at(run_at_dt)
+    else:
+        out.pop("run_at", None)
     if raw.get("owner"):
         out["owner"] = str(raw["owner"])
     if not out["device_id"]:
         raise ScheduleError("pick your phone first")
-    # Edited time/days: allow today's new slot to fire
-    if existing and (existing.get("time") != t or existing.get("days") != days):
+    # Edited time/days/run_at: allow the new slot to fire
+    if existing and (
+        existing.get("time") != t
+        or existing.get("days") != days
+        or existing.get("run_at") != out.get("run_at")
+        or existing.get("run_mode") != run_mode
+    ):
         out.pop("last_fired_key", None)
     return out
 
@@ -192,9 +297,19 @@ def slot_key(slot: datetime) -> str:
 
 def next_run(s: Dict[str, Any], now: Optional[float] = None) -> Optional[datetime]:
     """Next London slot not yet fired (None when disabled)."""
+    s = migrate_schedule(s)
     if not s.get("enabled"):
         return None
     loc = _now_local(now)
+    if s.get("run_mode") == RUN_MODE_ONCE:
+        slot = parse_run_at(s.get("run_at"))
+        if slot is None:
+            return None
+        if slot_key(slot) == s.get("last_fired_key"):
+            return None
+        if slot.timestamp() + FIRE_WINDOW_S < loc.timestamp():
+            return None
+        return slot
     for i in range(0, 8):
         day = (loc + timedelta(days=i)).replace(tzinfo=None)
         day = datetime(day.year, day.month, day.day, tzinfo=london_tz())
@@ -210,10 +325,21 @@ def next_run(s: Dict[str, Any], now: Optional[float] = None) -> Optional[datetim
 
 
 def due_slot(s: Dict[str, Any], now: Optional[float] = None) -> Optional[datetime]:
-    """Today's slot when it is due now (within the fire window, not fired)."""
+    """Slot when it is due now (within the fire window, not fired)."""
+    s = migrate_schedule(s)
     if not s.get("enabled"):
         return None
     loc = _now_local(now)
+    if s.get("run_mode") == RUN_MODE_ONCE:
+        slot = parse_run_at(s.get("run_at"))
+        if slot is None:
+            return None
+        delta = loc.timestamp() - slot.timestamp()
+        if delta < 0 or delta > FIRE_WINDOW_S:
+            return None
+        if slot_key(slot) == s.get("last_fired_key"):
+            return None
+        return slot
     day = datetime(loc.year, loc.month, loc.day, tzinfo=london_tz())
     if not _day_ok(s, day):
         return None
@@ -284,21 +410,131 @@ def _storage():
 def load_all() -> List[Dict[str, Any]]:
     data = _storage().get_user_setting(SCHED_USER, SCHED_NAME) or {}
     out = data.get("schedules") if isinstance(data, dict) else None
-    return [dict(s) for s in (out or []) if isinstance(s, dict)]
+    migrated = [migrate_schedule(dict(s)) for s in (out or []) if isinstance(s, dict)]
+    # Persist migration when legacy rows lack run_mode / name
+    dirty = False
+    raw_list = [dict(s) for s in (out or []) if isinstance(s, dict)]
+    if len(raw_list) == len(migrated):
+        for before, after in zip(raw_list, migrated):
+            if before.get("run_mode") != after.get("run_mode") or before.get(
+                "name"
+            ) != after.get("name"):
+                dirty = True
+                break
+    if dirty:
+        try:
+            save_all(migrated)
+        except Exception as e:  # pragma: no cover
+            logger.warning("workflow migrate save failed: %s", e)
+    return migrated
 
 
 def save_all(schedules: List[Dict[str, Any]]) -> None:
+    cleaned = [migrate_schedule(dict(s)) for s in schedules]
     _storage().save_user_setting(
-        SCHED_USER, SCHED_NAME, {"schedules": schedules[:MAX_SCHEDULES]}
+        SCHED_USER, SCHED_NAME, {"schedules": cleaned[:MAX_SCHEDULES]}
     )
 
 
 def with_next(s: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Any]:
-    out = dict(s)
-    nr = next_run(s, now)
+    out = migrate_schedule(s)
+    nr = next_run(out, now)
     out["next_run"] = nr.isoformat() if nr else None
     out["next_run_label"] = nr.strftime("%a %d %b %H:%M") + " London" if nr else None
+    steps = []
+    for it in out.get("items") or []:
+        pkg = it.get("app")
+        label = RUN_APPS.get(pkg, (str(pkg or "app"),))[0].title()
+        mode = it.get("mode")
+        runs = int(it.get("runs") or 1)
+        bit = label
+        if mode:
+            bit = f"{bit} {mode}"
+        if runs > 1:
+            bit = f"{bit} x{runs}"
+        steps.append(bit)
+    out["steps"] = steps
+    out["steps_label"] = " then ".join(steps) if steps else ""
     return out
+
+
+def queue_workflow_job(
+    s: Dict[str, Any],
+    *,
+    put_job: Callable[[Dict[str, Any]], None],
+    recent_jobs: Callable[[], List[Dict[str, Any]]],
+    reachable: Callable[[str], bool],
+) -> Dict[str, Any]:
+    """Queue the dating job chain for a workflow. Returns result dict."""
+    did = str(s.get("device_id") or "")
+    res: Dict[str, Any] = {"id": s.get("id")}
+    active = run_active(did, recent_jobs())
+    if active:
+        res["result"] = f"skipped: run already active ({active})"
+        return res
+    if not reachable(did):
+        res["result"] = "skipped: phone offline"
+        return res
+    queue, counts = build_queue(s)
+    job = build_job(
+        device_id=did,
+        queue=queue,
+        count=None,
+        dry_run=False,
+        counts=counts,
+        modes=build_modes(s),
+        like_caps=build_like_caps(s),
+    )
+    job["schedule_id"] = s.get("id")
+    job["workflow_id"] = s.get("id")
+    put_job(job)
+    res["result"] = "queued"
+    res["job_id"] = job["job_id"]
+    return res
+
+
+def run_now(
+    schedule_id: str,
+    *,
+    load: Optional[Callable[[], List[Dict[str, Any]]]] = None,
+    save: Optional[Callable[[List[Dict[str, Any]]], None]] = None,
+    recent_jobs: Optional[Callable[[], List[Dict[str, Any]]]] = None,
+    put_job: Optional[Callable[[Dict[str, Any]], None]] = None,
+    reachable: Optional[Callable[[str], bool]] = None,
+    now: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Run a saved workflow immediately (portal Run now)."""
+    load = load or load_all
+    save = save or save_all
+    schedules = load()
+    for s in schedules:
+        if s.get("id") != schedule_id:
+            continue
+        st = _storage() if (recent_jobs is None or put_job is None) else None
+        recent_jobs = recent_jobs or (lambda: st.list_recent_jobs(limit=40))
+        put_job = put_job or st.put_job
+        if reachable is None:
+            try:
+                from device_push import device_is_reachable as reachable  # type: ignore
+            except ImportError:  # pragma: no cover
+                try:
+                    from backend.device_push import device_is_reachable as reachable  # type: ignore
+                except ImportError:
+                    reachable = lambda _d: True  # noqa: E731
+        res = queue_workflow_job(
+            s, put_job=put_job, recent_jobs=recent_jobs, reachable=reachable
+        )
+        key = _now_local(now).strftime("%Y-%m-%d %H:%M")
+        s["last_fired_key"] = key
+        s["last_fired_at"] = int(time.time() if now is None else now)
+        s["last_result"] = f"run now: {res['result']}" + (
+            f" {res['job_id']}" if res.get("job_id") else ""
+        )
+        if s.get("run_mode") == RUN_MODE_ONCE and res.get("result") == "queued":
+            s["enabled"] = False
+        save(schedules)
+        return res
+    raise ScheduleError("workflow not found")
 
 
 # ---- firing (StepWorker tick) ---------------------------------------------
@@ -335,6 +571,7 @@ def fire_due(
     results: List[Dict[str, Any]] = []
     changed = False
     for s in schedules:
+        s.update(migrate_schedule(s))
         slot = due_slot(s, now)
         if not slot:
             continue
@@ -342,37 +579,21 @@ def fire_due(
         s["last_fired_key"] = key
         s["last_fired_at"] = int(time.time() if now is None else now)
         changed = True
-        did = str(s.get("device_id") or "")
-        res: Dict[str, Any] = {"id": s.get("id"), "slot": key}
         try:
-            active = run_active(did, recent_jobs())
-        except Exception as e:
-            active = None
-            logger.warning("schedule active-run check failed: %s", e)
-        if active:
-            res["result"] = f"skipped: run already active ({active})"
-        elif not reachable(did):
-            res["result"] = "skipped: phone offline"
-        else:
-            queue, counts = build_queue(s)
-            job = build_job(
-                device_id=did,
-                queue=queue,
-                count=None,
-                dry_run=False,
-                counts=counts,
-                modes=build_modes(s),
-                like_caps=build_like_caps(s),
+            res = queue_workflow_job(
+                s, put_job=put_job, recent_jobs=recent_jobs, reachable=reachable
             )
-            job["schedule_id"] = s.get("id")
-            put_job(job)
-            res["result"] = "queued"
-            res["job_id"] = job["job_id"]
+        except Exception as e:
+            res = {"id": s.get("id"), "result": f"error: {e}"}
+            logger.warning("schedule fire failed: %s", e)
+        res["slot"] = key
+        if s.get("run_mode") == RUN_MODE_ONCE and res.get("result") == "queued":
+            s["enabled"] = False
         s["last_result"] = f"{key}: {res['result']}" + (
             f" {res['job_id']}" if res.get("job_id") else ""
         )
         logger.info(
-            "dating schedule fire id=%s slot=%s result=%s job=%s",
+            "dating workflow fire id=%s slot=%s result=%s job=%s",
             s.get("id"),
             key,
             res["result"],
