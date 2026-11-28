@@ -41,7 +41,6 @@ import {
   formatWorkingTodayTotals,
 } from '../lib/datingRun';
 import { isSocialPackage } from '../lib/socialRun';
-import DatingSchedules from '../components/DatingSchedules';
 
 type Speed = 'fast' | 'balanced' | 'careful';
 
@@ -1018,14 +1017,6 @@ export default function DatingPage() {
             );
             })}
       </div>
-
-      {/* r44: schedule per-app / combo runs */}
-      <DatingSchedules
-        authHeaders={authHeaders}
-        deviceId={deviceId}
-        runCounts={runCounts}
-        appName={(pkg) => datingAppDisplayName(pkg)}
-      />
 
       {/* App toggles + persona - only on first run / when Working has none enabled */}
       {shouldShowAppsForStart(configApps) && (

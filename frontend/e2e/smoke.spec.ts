@@ -33,10 +33,11 @@ test('authenticated routes', async ({ page }) => {
   const home = page.locator('[data-testid="home-page"]');
   const tiles = home.getByTestId('home-nav-tiles');
   await expect(tiles).toBeVisible();
-  await expect(tiles.getByRole('link', { name: /Dating/i })).toHaveCount(1);
-  await expect(tiles.getByRole('link', { name: /Devices/i })).toHaveCount(1);
-  await expect(tiles.getByRole('link', { name: /Social/i })).toHaveCount(1);
-  await expect(tiles.getByRole('link', { name: /Tasks/i })).toHaveCount(1);
+  await expect(tiles.getByRole('link', { name: /^Dating/i })).toHaveCount(1);
+  await expect(tiles.getByRole('link', { name: /^Workflows/i })).toHaveCount(1);
+  await expect(tiles.getByRole('link', { name: /^Devices/i })).toHaveCount(1);
+  await expect(tiles.getByRole('link', { name: /^Social/i })).toHaveCount(1);
+  await expect(tiles.getByRole('link', { name: /^Tasks/i })).toHaveCount(1);
   await expect(tiles.getByRole('link', { name: /^Settings$/i })).toHaveCount(0);
   await expect(home.getByRole('link', { name: /^Open settings$/i })).toHaveCount(1);
   await expect(page.getByTestId('desktop-sidebar')).toHaveCount(0);
@@ -53,6 +54,7 @@ test('authenticated routes', async ({ page }) => {
     ['/settings', '09-settings'],
     ['/tasks', '11-tasks'],
     ['/history', '12-history'],
+    ['/workflows', '13-workflows'],
   ] as const;
 
   for (const [route, name] of routes) {

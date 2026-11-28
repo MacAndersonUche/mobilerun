@@ -82,6 +82,7 @@ test.describe('mobile responsive portal', () => {
 
     const routes = [
       ['/dating', '04-dating'],
+      ['/workflows', '04b-workflows'],
       ['/devices', '05-devices'],
       ['/history', '06-history'],
       ['/settings', '07-settings'],

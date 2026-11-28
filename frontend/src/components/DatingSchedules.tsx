@@ -1,7 +1,14 @@
-/** r44: schedule dating runs — one app, or a combo with runs per app. */
+/** Dating workflows: multi-select apps, save as Run once or Schedule. */
 import { useEffect, useState } from 'react';
 import axios from 'axios';
-import { CalendarClock, Pencil, Plus, Trash2 } from 'lucide-react';
+import {
+  CalendarClock,
+  Pause,
+  Pencil,
+  Play,
+  Plus,
+  Trash2,
+} from 'lucide-react';
 import { getBackendUrl } from '../config';
 import {
   RUNNABLE_APPS,
@@ -21,9 +28,11 @@ import {
   DAY_LABELS,
   DatingSchedule,
   MAX_RUNS_PER_APP,
+  normalizeRunAt,
   scheduleBody,
-  scheduleSummary,
+  validRunAt,
   validTime,
+  workflowStepsLabel,
 } from '../lib/datingSchedule';
 
 type Props = {
@@ -31,39 +40,45 @@ type Props = {
   deviceId: string;
   runCounts: Record<string, number>;
   appName: (pkg: string) => string;
+  /** When true, show page-level heading (Workflows page). */
+  pageMode?: boolean;
 };
 
-const blank = (p: Props): DatingSchedule => ({
+type SaveChoice = 'run' | 'schedule' | null;
+
+const blankSelection = (): DatingSchedule => ({
   enabled: true,
   items: [],
+  run_mode: 'schedule',
   time: '20:00',
   days: [],
   dry_run: false,
-  device_id: p.deviceId,
+  device_id: '',
 });
 
 export default function DatingSchedules(props: Props) {
-  const { authHeaders, appName } = props;
+  const { authHeaders, appName, pageMode } = props;
   const [list, setList] = useState<DatingSchedule[]>([]);
+  const [selection, setSelection] = useState<DatingSchedule>(blankSelection());
   const [edit, setEdit] = useState<DatingSchedule | null>(null);
+  const [saveOpen, setSaveOpen] = useState(false);
+  const [saveChoice, setSaveChoice] = useState<SaveChoice>(null);
+  const [workflowName, setWorkflowName] = useState('');
+  const [runWhen, setRunWhen] = useState<'now' | 'later'>('now');
+  const [runAt, setRunAt] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // r45: typed Runs / Per-run text, keyed "pkg:runs" / "pkg:count"
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const startEdit = (s: DatingSchedule | null) => {
-    setDrafts({});
-    setErr(null);
-    setEdit(s);
-  };
-  const url = `${getBackendUrl()}/api/dating/schedules`;
+
+  const url = `${getBackendUrl()}/api/dating/workflows`;
 
   const load = async () => {
     try {
       const r = await axios.get(url, { headers: authHeaders() });
-      const schedules: DatingSchedule[] = r.data.schedules || [];
-      setList(schedules);
-      // Clear any saved dry_run=true so schedules cannot silently stay dry.
-      for (const s of schedules) {
+      const workflows: DatingSchedule[] =
+        r.data.workflows || r.data.schedules || [];
+      setList(workflows);
+      for (const s of workflows) {
         if (!s.id || !s.dry_run) continue;
         try {
           await axios.put(
@@ -75,9 +90,9 @@ export default function DatingSchedules(props: Props) {
           /* ignore one-off migrate failures */
         }
       }
-      if (schedules.some((s) => s.dry_run)) {
+      if (workflows.some((s) => s.dry_run)) {
         const again = await axios.get(url, { headers: authHeaders() });
-        setList(again.data.schedules || []);
+        setList(again.data.workflows || again.data.schedules || []);
       }
     } catch {
       /* page shows the main error */
@@ -98,7 +113,7 @@ export default function DatingSchedules(props: Props) {
       setErr(
         axios.isAxiosError(e)
           ? String(e.response?.data?.detail || e.message)
-          : 'Could not save schedule'
+          : 'Could not save workflow'
       );
       return false;
     } finally {
@@ -106,119 +121,447 @@ export default function DatingSchedules(props: Props) {
     }
   };
 
-  const save = async () => {
-    if (!edit) return;
-    if (!edit.items.length) return setErr('Pick at least one app');
-    if (!validTime(edit.time)) return setErr('Time must be HH:MM');
-    // r45: validate typed numbers on Save only
+  const validateItems = (src: DatingSchedule) => {
     const errs: string[] = [];
-    const items = edit.items.map((i) => {
+    const items = src.items.map((i) => {
       const name = appName(i.app);
       const rr = parseCountInput(
         drafts[`${i.app}:runs`] ?? String(i.runs),
         MAX_RUNS_PER_APP,
         `${name} runs`
       );
-      const rc = parseRunCount(i.app, drafts[`${i.app}:count`] ?? String(i.count), `${name} per run`);
+      const rc = parseRunCount(
+        i.app,
+        drafts[`${i.app}:count`] ?? String(i.count),
+        `${name} per run`
+      );
       if (!rr.ok) errs.push(rr.error);
       if (!rc.ok) errs.push(rc.error);
       let likes = i.likes;
       if (hasLikeCap(i.app, runModeFor(i.app, { [i.app]: i.mode || '' }))) {
-        const rl = parseLikeCap(drafts[`${i.app}:likes`] ?? String(i.likes ?? DEFAULT_LIKES));
+        const rl = parseLikeCap(
+          drafts[`${i.app}:likes`] ?? String(i.likes ?? DEFAULT_LIKES)
+        );
         if (!rl.ok) errs.push(`${name} ${rl.error}`);
         else likes = rl.n;
       }
-      return { ...i, runs: rr.ok ? rr.n : i.runs, count: rc.ok ? rc.n : i.count, likes };
+      return {
+        ...i,
+        runs: rr.ok ? rr.n : i.runs,
+        count: rc.ok ? rc.n : i.count,
+        likes,
+      };
     });
-    if (errs.length) return setErr(errs.join(' · '));
-    const body = scheduleBody({ ...edit, items, device_id: edit.device_id || props.deviceId });
-    const ok = await call(() =>
-      edit.id
-        ? axios.put(`${url}/${edit.id}`, body, { headers: authHeaders() })
-        : axios.post(url, body, { headers: authHeaders() })
-    );
-    if (ok) startEdit(null);
+    return { errs, items };
   };
 
-  const toggleItem = (pkg: string) => {
-    if (!edit) return;
-    const has = edit.items.some((i) => i.app === pkg);
+  const openSaveAs = () => {
+    setErr(null);
+    if (!selection.items.length) {
+      setErr('Pick at least one dating app');
+      return;
+    }
+    const { errs } = validateItems(selection);
+    if (errs.length) {
+      setErr(errs.join(' · '));
+      return;
+    }
+    setWorkflowName(selection.name || '');
+    setSaveChoice(null);
+    setRunWhen('now');
+    setRunAt('');
+    setSaveOpen(true);
+  };
+
+  const startEdit = (s: DatingSchedule) => {
+    setDrafts({});
+    setErr(null);
+    setSaveOpen(false);
     setEdit({
-      ...edit,
-      items: has
-        ? edit.items.filter((i) => i.app !== pkg)
-        : [...edit.items, { app: pkg, runs: 1, count: runCountFor(pkg, props.runCounts) }],
+      ...s,
+      run_mode: s.run_mode === 'once' ? 'once' : 'schedule',
+      days: s.days || [],
+      time: s.time || '20:00',
     });
   };
+
+  const cancelPanels = () => {
+    setEdit(null);
+    setSaveOpen(false);
+    setSaveChoice(null);
+    setErr(null);
+  };
+
+  const persistWorkflow = async (src: DatingSchedule, thenRun: boolean) => {
+    const { errs, items } = validateItems(src);
+    if (errs.length) {
+      setErr(errs.join(' · '));
+      return false;
+    }
+    if (!items.length) {
+      setErr('Pick at least one dating app');
+      return false;
+    }
+    const device_id = src.device_id || props.deviceId;
+    if (!device_id) {
+      setErr('Pick your phone first');
+      return false;
+    }
+    const runMode = src.run_mode === 'once' ? 'once' : 'schedule';
+    if (runMode === 'schedule' && !validTime(src.time)) {
+      setErr('Time must be HH:MM');
+      return false;
+    }
+    if (runMode === 'once' && src.run_at && !validRunAt(src.run_at)) {
+      setErr('Pick a valid date and time');
+      return false;
+    }
+    const body = scheduleBody({
+      ...src,
+      items,
+      name: (src.name || workflowName || '').trim() || undefined,
+      device_id,
+      run_mode: runMode,
+      run_at:
+        runMode === 'once'
+          ? src.run_at
+            ? normalizeRunAt(src.run_at)
+            : undefined
+          : undefined,
+    });
+    const ok = await call(async () => {
+      let id = src.id;
+      if (id) {
+        await axios.put(`${url}/${id}`, body, { headers: authHeaders() });
+      } else {
+        const created = await axios.post(url, body, { headers: authHeaders() });
+        id =
+          created.data.workflow?.id ||
+          created.data.schedule?.id ||
+          undefined;
+      }
+      if (thenRun && id) {
+        await axios.post(`${url}/${id}/run`, {}, { headers: authHeaders() });
+      }
+    });
+    if (ok) {
+      setSelection(blankSelection());
+      setDrafts({});
+      cancelPanels();
+    }
+    return ok;
+  };
+
+  const saveFromSaveAs = async () => {
+    if (!saveChoice) {
+      setErr('Choose Run or Schedule');
+      return;
+    }
+    const runMode = saveChoice === 'run' ? 'once' : 'schedule';
+    const next: DatingSchedule = {
+      ...selection,
+      name: workflowName.trim(),
+      run_mode: runMode,
+      device_id: props.deviceId,
+      enabled: true,
+    };
+    if (runMode === 'once') {
+      if (runWhen === 'later') {
+        if (!validRunAt(runAt)) {
+          setErr('Pick a date and time');
+          return;
+        }
+        next.run_at = normalizeRunAt(runAt);
+      } else {
+        next.run_at = undefined;
+      }
+    }
+    await persistWorkflow(next, runMode === 'once' && runWhen === 'now');
+  };
+
+  const saveEdit = async () => {
+    if (!edit) return;
+    await persistWorkflow(
+      {
+        ...edit,
+        device_id: edit.device_id || props.deviceId,
+      },
+      false
+    );
+  };
+
+  const toggleItem = (pkg: string, target: DatingSchedule, setTarget: (s: DatingSchedule) => void) => {
+    const has = target.items.some((i) => i.app === pkg);
+    setTarget({
+      ...target,
+      items: has
+        ? target.items.filter((i) => i.app !== pkg)
+        : [
+            ...target.items,
+            { app: pkg, runs: 1, count: runCountFor(pkg, props.runCounts) },
+          ],
+    });
+  };
+
   const setDraft = (pkg: string, key: 'runs' | 'count' | 'likes', v: string) =>
     setDrafts((prev) => ({ ...prev, [`${pkg}:${key}`]: v }));
 
+  const setWorking = (next: DatingSchedule) => {
+    if (edit) setEdit(next);
+    else setSelection(next);
+  };
+
+  const renderAppPicker = (src: DatingSchedule) => (
+    <div className="space-y-1">
+      <div className="text-xs text-mute">
+        Dating apps. Pick one or several. Runs is how many times the app runs;
+        per run is swipes or messages each time.
+      </div>
+      {RUNNABLE_APPS.map((pkg) => {
+        const it = src.items.find((i) => i.app === pkg);
+        return (
+          <div key={pkg} className="flex flex-wrap items-center gap-2">
+            <label className="flex w-40 items-center gap-2 text-white">
+              <input
+                type="checkbox"
+                checked={!!it}
+                onChange={() => toggleItem(pkg, src, setWorking)}
+                data-testid={`workflow-app-${pkg}`}
+              />
+              {appName(pkg)}
+            </label>
+            {it && (
+              <>
+                <label className="flex items-center gap-1 text-xs text-mute">
+                  Runs
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={drafts[`${pkg}:runs`] ?? String(it.runs)}
+                    onChange={(e) => setDraft(pkg, 'runs', e.target.value)}
+                    className="mr-input w-16 text-sm"
+                    title={`Max ${MAX_RUNS_PER_APP} runs`}
+                    data-testid={`workflow-runs-${pkg}`}
+                  />
+                </label>
+                <label className="flex items-center gap-1 text-xs text-mute">
+                  Per run
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={drafts[`${pkg}:count`] ?? String(it.count)}
+                    onChange={(e) => setDraft(pkg, 'count', e.target.value)}
+                    className="mr-input w-20 text-sm"
+                    title={runCountHint(pkg)}
+                    data-testid={`workflow-count-${pkg}`}
+                  />
+                </label>
+                {hasRunMode(pkg) && (
+                  <select
+                    value={runModeFor(pkg, { [pkg]: it.mode || '' })}
+                    onChange={(e) =>
+                      setWorking({
+                        ...src,
+                        items: src.items.map((i) =>
+                          i.app === pkg
+                            ? {
+                                ...i,
+                                mode: runModeFor(pkg, {
+                                  [pkg]: e.target.value,
+                                }),
+                              }
+                            : i
+                        ),
+                      })
+                    }
+                    className="mr-input text-xs"
+                    data-testid={`workflow-mode-${pkg}`}
+                    aria-label={`${appName(pkg)} mode`}
+                  >
+                    {runModesOf(pkg).map((m) => (
+                      <option key={m.value} value={m.value}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {hasLikeCap(pkg, runModeFor(pkg, { [pkg]: it.mode || '' })) && (
+                  <label className="flex items-center gap-1 text-xs text-mute">
+                    Max likes
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={
+                        drafts[`${pkg}:likes`] ??
+                        String(it.likes ?? DEFAULT_LIKES)
+                      }
+                      onChange={(e) => setDraft(pkg, 'likes', e.target.value)}
+                      className="mr-input w-20 text-sm"
+                      title={likeCapHint(
+                        pkg,
+                        runModeFor(pkg, { [pkg]: it.mode || '' })
+                      )}
+                      data-testid={`workflow-likes-${pkg}`}
+                    />
+                  </label>
+                )}
+              </>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  const renderScheduleFields = (src: DatingSchedule) => (
+    <div className="flex flex-wrap items-center gap-3">
+      <label className="flex items-center gap-1 text-xs text-mute">
+        Time
+        <input
+          type="time"
+          value={src.time}
+          onChange={(e) => setWorking({ ...src, time: e.target.value })}
+          className="mr-input text-sm"
+          data-testid="workflow-time"
+        />
+      </label>
+      <div className="flex flex-wrap gap-1">
+        {DAY_LABELS.map((d, i) => {
+          const on = src.days.includes(i);
+          return (
+            <button
+              key={d}
+              type="button"
+              onClick={() =>
+                setWorking({
+                  ...src,
+                  days: on
+                    ? src.days.filter((x) => x !== i)
+                    : [...src.days, i],
+                })
+              }
+              className={`rounded px-2 py-0.5 text-xs ${on ? 'bg-rose-700 text-white' : 'bg-surface text-mute'}`}
+              data-testid={`workflow-day-${i}`}
+            >
+              {d}
+            </button>
+          );
+        })}
+        <span className="self-center text-xs text-mute">(none = every day)</span>
+      </div>
+    </div>
+  );
+
   return (
-    <div className="bg-surface border border-line rounded-lg p-4 space-y-3" data-testid="dating-schedules">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="flex items-center gap-2 text-lg font-semibold text-white">
-          <CalendarClock size={18} /> Schedules
-        </h3>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => startEdit(blank(props))}
-          className="flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1 text-sm text-white hover:bg-rose-500 disabled:opacity-50"
-          data-testid="schedule-new"
-        >
-          <Plus size={14} /> New
-        </button>
+    <div
+      className="space-y-3 rounded-lg border border-line bg-surface p-4"
+      data-testid="dating-workflows"
+    >
+      <div
+        className={`flex items-center gap-2 ${pageMode ? 'justify-end' : 'justify-between'}`}
+      >
+        {!pageMode && (
+          <h2 className="flex items-center gap-2 text-lg font-semibold text-white">
+            <CalendarClock size={18} /> Workflows
+          </h2>
+        )}
+        {!edit && !saveOpen && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setSelection(blankSelection());
+              setDrafts({});
+              setErr(null);
+            }}
+            className="flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1 text-sm text-white hover:bg-rose-500 disabled:opacity-50"
+            data-testid="workflow-new"
+          >
+            <Plus size={14} /> New
+          </button>
+        )}
       </div>
       <p className="text-xs text-mute">
-        London time. Apps run one after another, like Start. A schedule is
-        skipped if a run is already going or the phone is offline.
+        London time. Dating apps run one after another, like Start. A workflow
+        is skipped if a run is already going or the phone is offline.
       </p>
-      {err && <div className="text-sm text-red-300">{err}</div>}
+      {err && (
+        <div className="text-sm text-red-300" data-testid="workflow-error">
+          {err}
+        </div>
+      )}
 
-      {list.length === 0 && !edit && (
-        <p className="text-sm text-mute">No schedules yet.</p>
+      {list.length === 0 && !edit && !saveOpen && (
+        <p className="text-sm text-mute">No workflows yet.</p>
       )}
       {list.map((s) => (
         <div
           key={s.id}
           className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-canvas-elev px-3 py-2 text-sm"
+          data-testid={`workflow-row-${s.id}`}
         >
           <div className="min-w-0">
             <div className="font-medium text-white">{s.name}</div>
-            <div className="text-xs text-mute">{scheduleSummary(s, appName)}</div>
             <div className="text-xs text-mute">
-              Next: {s.enabled ? s.next_run_label || '-' : 'off'}
+              Steps: {workflowStepsLabel(s, appName) || 'none'}
+            </div>
+            <div className="text-xs text-mute">
+              Next: {s.enabled ? s.next_run_label || 'none' : 'paused'}
               {s.last_result ? ` · Last: ${s.last_result}` : ''}
             </div>
           </div>
-          <div className="flex items-center gap-2">
-            <label className="flex items-center gap-1 text-xs text-mute">
-              <input
-                type="checkbox"
-                checked={s.enabled}
-                disabled={busy}
-                onChange={() =>
-                  call(() =>
-                    axios.put(
-                      `${url}/${s.id}`,
-                      { enabled: !s.enabled },
-                      { headers: authHeaders() }
-                    )
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              title="Run now"
+              disabled={busy}
+              className="tap-target inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2 py-1 text-xs text-white hover:bg-rose-500 disabled:opacity-50"
+              data-testid={`workflow-run-${s.id}`}
+              onClick={() =>
+                call(() =>
+                  axios.post(`${url}/${s.id}/run`, {}, { headers: authHeaders() })
+                )
+              }
+            >
+              <Play size={12} /> Run now
+            </button>
+            <button
+              type="button"
+              title={s.enabled ? 'Pause' : 'Resume'}
+              disabled={busy}
+              className="tap-target inline-flex items-center gap-1 rounded-lg bg-surface px-2 py-1 text-xs text-mute hover:text-white disabled:opacity-50"
+              data-testid={`workflow-pause-${s.id}`}
+              onClick={() =>
+                call(() =>
+                  axios.put(
+                    `${url}/${s.id}`,
+                    { enabled: !s.enabled },
+                    { headers: authHeaders() }
                   )
-                }
-              />
-              On
-            </label>
-            <button type="button" title="Edit" onClick={() => startEdit({ ...s })}>
+                )
+              }
+            >
+              {s.enabled ? <Pause size={12} /> : <Play size={12} />}
+              {s.enabled ? 'Pause' : 'Resume'}
+            </button>
+            <button
+              type="button"
+              title="Edit"
+              onClick={() => startEdit({ ...s })}
+              data-testid={`workflow-edit-${s.id}`}
+            >
               <Pencil size={14} />
             </button>
             <button
               type="button"
               title="Delete"
               disabled={busy}
+              data-testid={`workflow-delete-${s.id}`}
               onClick={() =>
-                window.confirm(`Delete schedule "${s.name}"?`) &&
-                call(() => axios.delete(`${url}/${s.id}`, { headers: authHeaders() }))
+                window.confirm(`Delete workflow "${s.name}"?`) &&
+                call(() =>
+                  axios.delete(`${url}/${s.id}`, { headers: authHeaders() })
+                )
               }
             >
               <Trash2 size={14} />
@@ -227,144 +570,208 @@ export default function DatingSchedules(props: Props) {
         </div>
       ))}
 
-      {edit && (
-        <div className="space-y-3 rounded-xl border border-rose-700 bg-canvas-elev p-3 text-sm">
+      {!edit && !saveOpen && (
+        <div
+          className="space-y-3 rounded-xl border border-line bg-canvas-elev p-3 text-sm"
+          data-testid="workflow-picker"
+        >
+          <div className="text-sm font-medium text-white">Pick dating apps</div>
+          {renderAppPicker(selection)}
+          {selection.items.length > 0 && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={openSaveAs}
+              className="tap-target rounded-lg bg-rose-600 px-3 py-2 text-sm text-white hover:bg-rose-500 disabled:opacity-50"
+              data-testid="workflow-save-as"
+            >
+              Save as workflow
+            </button>
+          )}
+        </div>
+      )}
+
+      {saveOpen && (
+        <div
+          className="space-y-3 rounded-xl border border-rose-700 bg-canvas-elev p-3 text-sm"
+          data-testid="workflow-save-flow"
+        >
+          <div className="font-medium text-white">Save as workflow</div>
           <input
             className="mr-input w-full text-sm"
-            placeholder="Name (optional)"
+            placeholder="Workflow name"
+            value={workflowName}
+            onChange={(e) => setWorkflowName(e.target.value)}
+            data-testid="workflow-name"
+          />
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setSaveChoice('run')}
+              className={`tap-target rounded-lg px-3 py-2 text-sm ${
+                saveChoice === 'run'
+                  ? 'bg-rose-600 text-white'
+                  : 'bg-surface text-mute'
+              }`}
+              data-testid="workflow-choice-run"
+            >
+              Run
+            </button>
+            <button
+              type="button"
+              onClick={() => setSaveChoice('schedule')}
+              className={`tap-target rounded-lg px-3 py-2 text-sm ${
+                saveChoice === 'schedule'
+                  ? 'bg-rose-600 text-white'
+                  : 'bg-surface text-mute'
+              }`}
+              data-testid="workflow-choice-schedule"
+            >
+              Schedule
+            </button>
+          </div>
+          {saveChoice === 'run' && (
+            <div className="space-y-2" data-testid="workflow-run-options">
+              <p className="text-xs text-mute">
+                Run once, now or at a chosen date and time (London).
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRunWhen('now')}
+                  className={`rounded-lg px-3 py-1 text-xs ${
+                    runWhen === 'now'
+                      ? 'bg-rose-700 text-white'
+                      : 'bg-surface text-mute'
+                  }`}
+                  data-testid="workflow-run-now"
+                >
+                  Now
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRunWhen('later')}
+                  className={`rounded-lg px-3 py-1 text-xs ${
+                    runWhen === 'later'
+                      ? 'bg-rose-700 text-white'
+                      : 'bg-surface text-mute'
+                  }`}
+                  data-testid="workflow-run-later"
+                >
+                  At date and time
+                </button>
+              </div>
+              {runWhen === 'later' && (
+                <input
+                  type="datetime-local"
+                  value={runAt}
+                  onChange={(e) => setRunAt(e.target.value)}
+                  className="mr-input w-full text-sm"
+                  data-testid="workflow-run-at"
+                />
+              )}
+            </div>
+          )}
+          {saveChoice === 'schedule' && (
+            <div className="space-y-2" data-testid="workflow-schedule-options">
+              <p className="text-xs text-mute">
+                Repeat on a schedule, for example daily at a time, or chosen
+                weekdays at a time. London time.
+              </p>
+              {renderScheduleFields(selection)}
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={busy || !saveChoice}
+              onClick={saveFromSaveAs}
+              className="tap-target rounded bg-rose-600 px-3 py-2 text-white hover:bg-rose-500 disabled:opacity-50"
+              data-testid="workflow-save"
+            >
+              {saveChoice === 'run' && runWhen === 'now'
+                ? 'Save and run'
+                : 'Save workflow'}
+            </button>
+            <button
+              type="button"
+              onClick={cancelPanels}
+              className="tap-target rounded bg-surface px-3 py-2"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {edit && (
+        <div
+          className="space-y-3 rounded-xl border border-rose-700 bg-canvas-elev p-3 text-sm"
+          data-testid="workflow-edit"
+        >
+          <input
+            className="mr-input w-full text-sm"
+            placeholder="Workflow name"
             value={edit.name || ''}
             onChange={(e) => setEdit({ ...edit, name: e.target.value })}
+            data-testid="workflow-edit-name"
           />
-          <div className="space-y-1">
-            <div className="text-xs text-mute">
-              Apps - pick one, or several for a combo. Runs = times the app
-              runs; per run = swipes/messages each time.
-            </div>
-            {RUNNABLE_APPS.map((pkg) => {
-              const it = edit.items.find((i) => i.app === pkg);
-              return (
-                <div key={pkg} className="flex flex-wrap items-center gap-2">
-                  <label className="flex w-40 items-center gap-2 text-white">
-                    <input type="checkbox" checked={!!it} onChange={() => toggleItem(pkg)} />
-                    {appName(pkg)}
-                  </label>
-                  {it && (
-                    <>
-                      <label className="flex items-center gap-1 text-xs text-mute">
-                        Runs
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          value={drafts[`${pkg}:runs`] ?? String(it.runs)}
-                          onChange={(e) => setDraft(pkg, 'runs', e.target.value)}
-                          className="mr-input w-16 text-sm"
-                          title={`Max ${MAX_RUNS_PER_APP} runs`}
-                          data-testid={`schedule-runs-${pkg}`}
-                        />
-                      </label>
-                      <label className="flex items-center gap-1 text-xs text-mute">
-                        Per run
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          value={drafts[`${pkg}:count`] ?? String(it.count)}
-                          onChange={(e) => setDraft(pkg, 'count', e.target.value)}
-                          className="mr-input w-20 text-sm"
-                          title={runCountHint(pkg)}
-                          data-testid={`schedule-count-${pkg}`}
-                        />
-                      </label>
-                      {hasRunMode(pkg) && (
-                        <select
-                          value={runModeFor(pkg, { [pkg]: it.mode || '' })}
-                          onChange={(e) =>
-                            setEdit({
-                              ...edit,
-                              items: edit.items.map((i) =>
-                                i.app === pkg
-                                  ? { ...i, mode: runModeFor(pkg, { [pkg]: e.target.value }) }
-                                  : i
-                              ),
-                            })
-                          }
-                          className="mr-input text-xs"
-                          data-testid={`schedule-mode-${pkg}`}
-                          aria-label={`${appName(pkg)} mode`}
-                        >
-                          {runModesOf(pkg).map((m) => (
-                            <option key={m.value} value={m.value}>
-                              {m.label}
-                            </option>
-                          ))}
-                        </select>
-                      )}
-                      {hasLikeCap(pkg, runModeFor(pkg, { [pkg]: it.mode || '' })) && (
-                        <label className="flex items-center gap-1 text-xs text-mute">
-                          Max likes
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            value={drafts[`${pkg}:likes`] ?? String(it.likes ?? DEFAULT_LIKES)}
-                            onChange={(e) => setDraft(pkg, 'likes', e.target.value)}
-                            className="mr-input w-20 text-sm"
-                            title={likeCapHint(pkg, runModeFor(pkg, { [pkg]: it.mode || '' }))}
-                            data-testid={`schedule-likes-${pkg}`}
-                          />
-                        </label>
-                      )}
-                      <span className="text-xs text-mute">
-                        runs max {MAX_RUNS_PER_APP} · {runCountHint(pkg)}
-                      </span>
-                    </>
-                  )}
-                </div>
-              );
-            })}
+          {renderAppPicker(edit)}
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setEdit({ ...edit, run_mode: 'once' })}
+              className={`rounded-lg px-3 py-1 text-xs ${
+                edit.run_mode === 'once'
+                  ? 'bg-rose-700 text-white'
+                  : 'bg-surface text-mute'
+              }`}
+            >
+              Run once
+            </button>
+            <button
+              type="button"
+              onClick={() => setEdit({ ...edit, run_mode: 'schedule' })}
+              className={`rounded-lg px-3 py-1 text-xs ${
+                edit.run_mode !== 'once'
+                  ? 'bg-rose-700 text-white'
+                  : 'bg-surface text-mute'
+              }`}
+            >
+              Schedule
+            </button>
           </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="flex items-center gap-1 text-xs text-mute">
-              Time
+          {edit.run_mode === 'once' ? (
+            <label className="flex flex-col gap-1 text-xs text-mute">
+              Date and time (London)
               <input
-                type="time"
-                value={edit.time}
-                onChange={(e) => setEdit({ ...edit, time: e.target.value })}
+                type="datetime-local"
+                value={(edit.run_at || '').replace(' ', 'T').slice(0, 16)}
+                onChange={(e) =>
+                  setEdit({ ...edit, run_at: e.target.value })
+                }
                 className="mr-input text-sm"
-                data-testid="schedule-time"
+                data-testid="workflow-edit-run-at"
               />
             </label>
-            <div className="flex flex-wrap gap-1">
-              {DAY_LABELS.map((d, i) => {
-                const on = edit.days.includes(i);
-                return (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() =>
-                      setEdit({
-                        ...edit,
-                        days: on ? edit.days.filter((x) => x !== i) : [...edit.days, i],
-                      })
-                    }
-                    className={`rounded px-2 py-0.5 text-xs ${on ? 'bg-rose-700 text-white' : 'bg-surface text-mute'}`}
-                  >
-                    {d}
-                  </button>
-                );
-              })}
-              <span className="text-xs text-mute self-center">(none = every day)</span>
-            </div>
-          </div>
+          ) : (
+            renderScheduleFields(edit)
+          )}
           <div className="flex gap-2">
             <button
               type="button"
               disabled={busy}
-              onClick={save}
+              onClick={saveEdit}
               className="rounded bg-rose-600 px-3 py-1 text-white hover:bg-rose-500 disabled:opacity-50"
-              data-testid="schedule-save"
+              data-testid="workflow-edit-save"
             >
-              Save schedule
+              Save workflow
             </button>
-            <button type="button" onClick={() => startEdit(null)} className="rounded bg-surface px-3 py-1">
+            <button
+              type="button"
+              onClick={cancelPanels}
+              className="rounded bg-surface px-3 py-1"
+            >
               Cancel
             </button>
           </div>

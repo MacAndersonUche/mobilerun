@@ -3586,8 +3586,10 @@ class DatingScheduleBody(BaseModel):
     enabled: Optional[bool] = None
     # [{"app": package or key, "runs": times per fire, "count": per run}]
     items: Optional[List[Dict[str, Any]]] = None
-    time: Optional[str] = None  # HH:MM Europe/London
+    run_mode: Optional[str] = None  # schedule | once
+    time: Optional[str] = None  # HH:MM Europe/London (schedule)
     days: Optional[List[int]] = None  # Mon=0 … Sun=6; [] = every day
+    run_at: Optional[str] = None  # YYYY-MM-DDTHH:MM London (once)
     dry_run: Optional[bool] = None
     device_id: Optional[str] = None
 
@@ -3605,18 +3607,37 @@ def _sched_body(body: DatingScheduleBody) -> Dict[str, Any]:
     return {k: v for k, v in dump.items() if v is not None}
 
 
-@app.get("/api/dating/schedules")
-async def list_dating_schedules(auth: Optional[dict] = Depends(optional_verify_token)):
-    """r44: per-app / combo dating run schedules with next run (London)."""
+def _list_workflows_payload():
     ds = _sched_mod()
+    items = [ds.with_next(s) for s in ds.load_all()]
     return {
-        "schedules": [ds.with_next(s) for s in ds.load_all()],
+        "workflows": items,
+        "schedules": items,  # legacy key kept for older clients
         "timezone": "Europe/London",
     }
 
 
+@app.get("/api/dating/schedules")
+async def list_dating_schedules(auth: Optional[dict] = Depends(optional_verify_token)):
+    """r44: dating run schedules / workflows with next run (London)."""
+    return _list_workflows_payload()
+
+
+@app.get("/api/dating/workflows")
+async def list_dating_workflows(auth: Optional[dict] = Depends(optional_verify_token)):
+    """Named dating app workflows (same store as schedules)."""
+    return _list_workflows_payload()
+
+
 @app.post("/api/dating/schedules")
 async def create_dating_schedule(
+    body: DatingScheduleBody, auth: Optional[dict] = Depends(optional_verify_token)
+):
+    return await create_dating_workflow(body, auth)
+
+
+@app.post("/api/dating/workflows")
+async def create_dating_workflow(
     body: DatingScheduleBody, auth: Optional[dict] = Depends(optional_verify_token)
 ):
     ds = _sched_mod()
@@ -3628,10 +3649,11 @@ async def create_dating_schedule(
         raise HTTPException(status_code=400, detail=str(e)) from e
     all_s = ds.load_all()
     if len(all_s) >= ds.MAX_SCHEDULES:
-        raise HTTPException(status_code=400, detail="Too many schedules")
+        raise HTTPException(status_code=400, detail="Too many workflows")
     all_s.append(sch)
     ds.save_all(all_s)
-    return {"status": "created", "schedule": ds.with_next(sch)}
+    item = ds.with_next(sch)
+    return {"status": "created", "workflow": item, "schedule": item}
 
 
 @app.put("/api/dating/schedules/{schedule_id}")
@@ -3640,30 +3662,73 @@ async def update_dating_schedule(
     body: DatingScheduleBody,
     auth: Optional[dict] = Depends(optional_verify_token),
 ):
+    return await update_dating_workflow(schedule_id, body, auth)
+
+
+@app.put("/api/dating/workflows/{workflow_id}")
+async def update_dating_workflow(
+    workflow_id: str,
+    body: DatingScheduleBody,
+    auth: Optional[dict] = Depends(optional_verify_token),
+):
     ds = _sched_mod()
     all_s = ds.load_all()
     for i, cur in enumerate(all_s):
-        if cur.get("id") == schedule_id:
+        if cur.get("id") == workflow_id:
             try:
                 all_s[i] = ds.normalize(_sched_body(body), existing=cur)
             except ds.ScheduleError as e:
                 raise HTTPException(status_code=400, detail=str(e)) from e
             ds.save_all(all_s)
-            return {"status": "updated", "schedule": ds.with_next(all_s[i])}
-    raise HTTPException(status_code=404, detail="Schedule not found")
+            item = ds.with_next(all_s[i])
+            return {"status": "updated", "workflow": item, "schedule": item}
+    raise HTTPException(status_code=404, detail="Workflow not found")
 
 
 @app.delete("/api/dating/schedules/{schedule_id}")
 async def delete_dating_schedule(
     schedule_id: str, auth: Optional[dict] = Depends(optional_verify_token)
 ):
+    return await delete_dating_workflow(schedule_id, auth)
+
+
+@app.delete("/api/dating/workflows/{workflow_id}")
+async def delete_dating_workflow(
+    workflow_id: str, auth: Optional[dict] = Depends(optional_verify_token)
+):
     ds = _sched_mod()
     all_s = ds.load_all()
-    keep = [s for s in all_s if s.get("id") != schedule_id]
+    keep = [s for s in all_s if s.get("id") != workflow_id]
     if len(keep) == len(all_s):
-        raise HTTPException(status_code=404, detail="Schedule not found")
+        raise HTTPException(status_code=404, detail="Workflow not found")
     ds.save_all(keep)
-    return {"status": "deleted", "id": schedule_id}
+    return {"status": "deleted", "id": workflow_id}
+
+
+@app.post("/api/dating/schedules/{schedule_id}/run")
+async def run_dating_schedule_now(
+    schedule_id: str, auth: Optional[dict] = Depends(optional_verify_token)
+):
+    return await run_dating_workflow_now(schedule_id, auth)
+
+
+@app.post("/api/dating/workflows/{workflow_id}/run")
+async def run_dating_workflow_now(
+    workflow_id: str, auth: Optional[dict] = Depends(optional_verify_token)
+):
+    """Queue the workflow's dating apps immediately."""
+    ds = _sched_mod()
+    try:
+        res = ds.run_now(workflow_id)
+    except ds.ScheduleError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    # Kick StepWorker for queued jobs (same as Start)
+    if res.get("job_id"):
+        try:
+            _kick_job(str(res["job_id"]))
+        except Exception:
+            pass
+    return {"status": res.get("result") or "ok", **res}
 
 
 @app.get("/api/dating/run-counts")
