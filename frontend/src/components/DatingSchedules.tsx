@@ -33,13 +33,14 @@ import {
   scheduleBody,
   validRunAt,
   validTime,
+  workflowNextLabel,
   workflowStepsLabel,
 } from '../lib/datingSchedule';
 import {
+  formatWorkflowStatus,
   isWorkflowRunning,
-  progressLine,
   readWorkflowsCache,
-  workflowLiveLabel,
+  stripJobResultNoise,
   workflowsFromPayload,
   writeWorkflowsCache,
 } from '../lib/workflowLive';
@@ -271,7 +272,12 @@ export default function DatingSchedules(props: Props) {
     setSaveOpen(false);
     setEdit({
       ...s,
-      run_mode: s.run_mode === 'once' ? 'once' : 'schedule',
+      run_mode:
+        s.run_mode === 'once'
+          ? 'once'
+          : s.run_mode === 'manual'
+            ? 'manual'
+            : 'schedule',
       days: s.days || [],
       time: s.time || '20:00',
     });
@@ -284,6 +290,12 @@ export default function DatingSchedules(props: Props) {
     setErr(null);
   };
 
+  const resolveDeviceId = (src: DatingSchedule) =>
+    src.device_id ||
+    props.deviceId ||
+    listRef.current.find((s) => s.device_id)?.device_id ||
+    '';
+
   const persistWorkflow = async (src: DatingSchedule, thenRun: boolean) => {
     const { errs, items } = validateItems(src);
     if (errs.length) {
@@ -294,12 +306,17 @@ export default function DatingSchedules(props: Props) {
       setErr('Pick at least one dating app');
       return false;
     }
-    const device_id = src.device_id || props.deviceId;
+    const device_id = resolveDeviceId(src);
     if (!device_id) {
       setErr('Pick your phone first');
       return false;
     }
-    const runMode = src.run_mode === 'once' ? 'once' : 'schedule';
+    const runMode =
+      src.run_mode === 'once'
+        ? 'once'
+        : src.run_mode === 'manual'
+          ? 'manual'
+          : 'schedule';
     if (runMode === 'schedule' && !validTime(src.time)) {
       setErr('Time must be HH:MM');
       return false;
@@ -345,16 +362,17 @@ export default function DatingSchedules(props: Props) {
   };
 
   const saveFromSaveAs = async () => {
-    if (!saveChoice) {
-      setErr('Choose Run or Schedule');
-      return;
-    }
-    const runMode = saveChoice === 'run' ? 'once' : 'schedule';
+    const runMode =
+      saveChoice === 'run'
+        ? 'once'
+        : saveChoice === 'schedule'
+          ? 'schedule'
+          : 'manual';
     const next: DatingSchedule = {
       ...selection,
       name: workflowName.trim(),
       run_mode: runMode,
-      device_id: props.deviceId,
+      device_id: resolveDeviceId(selection),
       enabled: true,
     };
     if (runMode === 'once') {
@@ -617,58 +635,80 @@ export default function DatingSchedules(props: Props) {
             <div className="text-xs text-mute">
               Steps: {workflowStepsLabel(s, appName) || 'none'}
             </div>
-            {isWorkflowRunning(s.live) ? (
-              <div
-                className="text-xs text-emerald-300"
-                data-testid={`workflow-live-${s.id}`}
-              >
-                {workflowLiveLabel(s.live)}
-                {s.live?.session_id ? (
-                  <span className="text-mute">
-                    {' '}
-                    · session {s.live.session_id}
-                  </span>
-                ) : null}
-              </div>
-            ) : s.pending_run || s.live?.pending_run ? (
-              <div
-                className="text-xs text-amber-200"
-                data-testid={`workflow-pending-${s.id}`}
-              >
-                Queued · waiting for the active run to finish
-              </div>
-            ) : s.live &&
-              ['completed', 'failed'].includes(
-                String(s.live.status || '').toLowerCase()
-              ) ? (
-              <div
-                className="text-xs text-mute"
-                data-testid={`workflow-live-${s.id}`}
-              >
-                {workflowLiveLabel(s.live, s.last_result)}
-              </div>
-            ) : (
-              <div className="text-xs text-mute">
-                Next: {s.enabled ? s.next_run_label || 'none' : 'paused'}
-                {s.last_result ? ` · Last: ${s.last_result}` : ''}
-              </div>
-            )}
-            {isWorkflowRunning(s.live) && s.live?.apps && s.live.apps.length > 0 && (
-              <ul
-                className="mt-1 space-y-0.5 text-xs text-mute"
-                data-testid={`workflow-apps-${s.id}`}
-              >
-                {s.live.apps.map((a, i) => (
-                  <li key={`${a.app}-${i}`}>
-                    {a.label || a.app}: {a.status}
-                    {a.status === 'running' && progressLine(a.progress)
-                      ? ` (${progressLine(a.progress)})`
-                      : ''}
-                    {a.status === 'failed' && a.reason ? ` (${a.reason})` : ''}
-                  </li>
-                ))}
-              </ul>
-            )}
+            {(() => {
+              const targets: Record<string, number> = {};
+              for (const it of s.items || []) {
+                if (it.app && it.count > 0) targets[it.app] = it.count;
+              }
+              if (isWorkflowRunning(s.live)) {
+                const view = formatWorkflowStatus(s.live, null, targets);
+                return (
+                  <div
+                    className="text-xs text-emerald-300"
+                    data-testid={`workflow-live-${s.id}`}
+                  >
+                    <div>{view.overall}</div>
+                    {view.lines.length > 0 ? (
+                      <ul
+                        className="mt-1 space-y-0.5 text-mute"
+                        data-testid={`workflow-apps-${s.id}`}
+                      >
+                        {view.lines.map((line, i) => (
+                          <li key={`${line}-${i}`}>{line}</li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </div>
+                );
+              }
+              if (s.pending_run || s.live?.pending_run) {
+                return (
+                  <div
+                    className="text-xs text-amber-200"
+                    data-testid={`workflow-pending-${s.id}`}
+                  >
+                    Queued: waiting for the active run to finish
+                  </div>
+                );
+              }
+              if (
+                s.live &&
+                ['completed', 'failed'].includes(
+                  String(s.live.status || '').toLowerCase()
+                )
+              ) {
+                const view = formatWorkflowStatus(
+                  s.live,
+                  s.last_result,
+                  targets
+                );
+                return (
+                  <div
+                    className="text-xs text-mute"
+                    data-testid={`workflow-live-${s.id}`}
+                  >
+                    <div>{view.overall}</div>
+                    {view.lines.length > 0 ? (
+                      <ul
+                        className="mt-1 space-y-0.5"
+                        data-testid={`workflow-apps-${s.id}`}
+                      >
+                        {view.lines.map((line, i) => (
+                          <li key={`${line}-${i}`}>{line}</li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </div>
+                );
+              }
+              const last = stripJobResultNoise(s.last_result);
+              return (
+                <div className="text-xs text-mute">
+                  Next: {workflowNextLabel(s)}
+                  {last ? ` · Last: ${last}` : ''}
+                </div>
+              );
+            })()}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -681,25 +721,27 @@ export default function DatingSchedules(props: Props) {
             >
               <Play size={12} /> Run now
             </button>
-            <button
-              type="button"
-              title={s.enabled ? 'Pause' : 'Resume'}
-              disabled={busy}
-              className="tap-target inline-flex items-center gap-1 rounded-lg bg-surface px-2 py-1 text-xs text-mute hover:text-white disabled:opacity-50"
-              data-testid={`workflow-pause-${s.id}`}
-              onClick={() =>
-                call(() =>
-                  axios.put(
-                    `${url}/${s.id}`,
-                    { enabled: !s.enabled },
-                    { headers: authHeaders() }
+            {s.run_mode !== 'manual' ? (
+              <button
+                type="button"
+                title={s.enabled ? 'Pause' : 'Resume'}
+                disabled={busy}
+                className="tap-target inline-flex items-center gap-1 rounded-lg bg-surface px-2 py-1 text-xs text-mute hover:text-white disabled:opacity-50"
+                data-testid={`workflow-pause-${s.id}`}
+                onClick={() =>
+                  call(() =>
+                    axios.put(
+                      `${url}/${s.id}`,
+                      { enabled: !s.enabled },
+                      { headers: authHeaders() }
+                    )
                   )
-                )
-              }
-            >
-              {s.enabled ? <Pause size={12} /> : <Play size={12} />}
-              {s.enabled ? 'Pause' : 'Resume'}
-            </button>
+                }
+              >
+                {s.enabled ? <Pause size={12} /> : <Play size={12} />}
+                {s.enabled ? 'Pause' : 'Resume'}
+              </button>
+            ) : null}
             <button
               type="button"
               title="Edit"
@@ -760,14 +802,25 @@ export default function DatingSchedules(props: Props) {
             onChange={(e) => setWorkflowName(e.target.value)}
             data-testid="workflow-name"
           />
-          <div className="flex flex-wrap gap-2">
+          <p className="text-xs text-mute" data-testid="workflow-save-hint">
+            Optional: pick Run or Schedule. Otherwise Save keeps it for later.
+          </p>
+          <div
+            className="flex flex-wrap gap-2"
+            role="group"
+            aria-label="Optional Run or Schedule"
+          >
             <button
               type="button"
-              onClick={() => setSaveChoice('run')}
-              className={`tap-target rounded-lg px-3 py-2 text-sm ${
+              onClick={() => {
+                setSaveChoice((prev) => (prev === 'run' ? null : 'run'));
+                setErr(null);
+              }}
+              aria-pressed={saveChoice === 'run'}
+              className={`tap-target rounded-lg border px-3 py-2 text-sm ${
                 saveChoice === 'run'
-                  ? 'bg-rose-600 text-white'
-                  : 'bg-surface text-mute'
+                  ? 'border-rose-400 bg-rose-600 font-semibold text-white ring-2 ring-rose-300/80'
+                  : 'border-line bg-surface text-mute hover:text-white'
               }`}
               data-testid="workflow-choice-run"
             >
@@ -775,17 +828,45 @@ export default function DatingSchedules(props: Props) {
             </button>
             <button
               type="button"
-              onClick={() => setSaveChoice('schedule')}
-              className={`tap-target rounded-lg px-3 py-2 text-sm ${
+              onClick={() => {
+                setSaveChoice((prev) =>
+                  prev === 'schedule' ? null : 'schedule'
+                );
+                setErr(null);
+              }}
+              aria-pressed={saveChoice === 'schedule'}
+              className={`tap-target rounded-lg border px-3 py-2 text-sm ${
                 saveChoice === 'schedule'
-                  ? 'bg-rose-600 text-white'
-                  : 'bg-surface text-mute'
+                  ? 'border-rose-400 bg-rose-600 font-semibold text-white ring-2 ring-rose-300/80'
+                  : 'border-line bg-surface text-mute hover:text-white'
               }`}
               data-testid="workflow-choice-schedule"
             >
               Schedule
             </button>
           </div>
+          {saveChoice === 'run' ? (
+            <p
+              className="text-xs text-emerald-200/90"
+              data-testid="workflow-choice-selected"
+            >
+              Selected: Run once
+            </p>
+          ) : saveChoice === 'schedule' ? (
+            <p
+              className="text-xs text-emerald-200/90"
+              data-testid="workflow-choice-selected"
+            >
+              Selected: Schedule
+            </p>
+          ) : (
+            <p
+              className="text-xs text-mute"
+              data-testid="workflow-choice-selected"
+            >
+              Selected: save only (not scheduled)
+            </p>
+          )}
           {saveChoice === 'run' && (
             <div className="space-y-2" data-testid="workflow-run-options">
               <p className="text-xs text-mute">
@@ -840,7 +921,7 @@ export default function DatingSchedules(props: Props) {
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              disabled={busy || !saveChoice}
+              disabled={busy}
               onClick={saveFromSaveAs}
               className="tap-target rounded bg-rose-600 px-3 py-2 text-white hover:bg-rose-500 disabled:opacity-50"
               data-testid="workflow-save"
@@ -857,6 +938,15 @@ export default function DatingSchedules(props: Props) {
               Cancel
             </button>
           </div>
+          {err && (
+            <div
+              className="text-sm text-red-300"
+              data-testid="workflow-save-error"
+              role="alert"
+            >
+              {err}
+            </div>
+          )}
         </div>
       )}
 
@@ -876,6 +966,18 @@ export default function DatingSchedules(props: Props) {
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
+              onClick={() => setEdit({ ...edit, run_mode: 'manual' })}
+              className={`rounded-lg px-3 py-1 text-xs ${
+                edit.run_mode === 'manual'
+                  ? 'bg-rose-700 text-white'
+                  : 'bg-surface text-mute'
+              }`}
+              data-testid="workflow-edit-manual"
+            >
+              Save only
+            </button>
+            <button
+              type="button"
               onClick={() => setEdit({ ...edit, run_mode: 'once' })}
               className={`rounded-lg px-3 py-1 text-xs ${
                 edit.run_mode === 'once'
@@ -889,7 +991,7 @@ export default function DatingSchedules(props: Props) {
               type="button"
               onClick={() => setEdit({ ...edit, run_mode: 'schedule' })}
               className={`rounded-lg px-3 py-1 text-xs ${
-                edit.run_mode !== 'once'
+                edit.run_mode === 'schedule'
                   ? 'bg-rose-700 text-white'
                   : 'bg-surface text-mute'
               }`}
@@ -910,8 +1012,12 @@ export default function DatingSchedules(props: Props) {
                 data-testid="workflow-edit-run-at"
               />
             </label>
-          ) : (
+          ) : edit.run_mode === 'schedule' ? (
             renderScheduleFields(edit)
+          ) : (
+            <p className="text-xs text-mute">
+              Saved only. Not scheduled. Use Run now when you want it.
+            </p>
           )}
           <div className="flex gap-2">
             <button

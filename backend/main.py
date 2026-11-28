@@ -3586,7 +3586,7 @@ class DatingScheduleBody(BaseModel):
     enabled: Optional[bool] = None
     # [{"app": package or key, "runs": times per fire, "count": per run}]
     items: Optional[List[Dict[str, Any]]] = None
-    run_mode: Optional[str] = None  # schedule | once
+    run_mode: Optional[str] = None  # schedule | once | manual
     time: Optional[str] = None  # HH:MM Europe/London (schedule)
     days: Optional[List[int]] = None  # Mon=0 … Sun=6; [] = every day
     run_at: Optional[str] = None  # YYYY-MM-DDTHH:MM London (once)

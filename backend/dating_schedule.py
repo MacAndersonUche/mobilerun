@@ -7,11 +7,12 @@ Shape (stored in the Settings table under ``user:_scheduler:dating_schedules``):
 
     {"id", "name", "enabled", "kind": "app"|"combo",
      "items": [{"app": "<package>", "runs": 1, "count": 5}, ...],
-     "run_mode": "schedule"|"once",
+     "run_mode": "schedule"|"once"|"manual",
      # schedule (repeat):
      "time": "HH:MM", "days": [0..6] (Mon=0; [] = every day),
      # once (single run at a London datetime):
      "run_at": "YYYY-MM-DDTHH:MM" (Europe/London wall time),
+     # manual: saved only (no auto run / schedule); Run now still works
      "dry_run": bool, "device_id", "owner",
      "last_fired_key", "last_fired_at", "last_result"}
 
@@ -19,7 +20,8 @@ Existing scheduled jobs keep working: missing ``run_mode`` means
 ``schedule``. Times are Europe/London. The StepWorker's 1-minute
 EventBridge tick calls ``fire_due``. A slot fires at most once, only
 within ``FIRE_WINDOW_S`` of its time, and is skipped when a run is
-already active on the device or the phone is offline.
+already active on the device or the phone is offline. Manual workflows
+never auto-fire.
 """
 
 from __future__ import annotations
@@ -73,6 +75,8 @@ _RUN_AT_RE = re.compile(
 )
 RUN_MODE_SCHEDULE = "schedule"
 RUN_MODE_ONCE = "once"
+RUN_MODE_MANUAL = "manual"
+RUN_MODES = (RUN_MODE_SCHEDULE, RUN_MODE_ONCE, RUN_MODE_MANUAL)
 
 
 def london_tz():
@@ -136,7 +140,7 @@ def migrate_schedule(s: Dict[str, Any]) -> Dict[str, Any]:
     """Ensure legacy schedule rows look like workflows (idempotent)."""
     out = dict(s)
     mode = str(out.get("run_mode") or "").strip().lower()
-    if mode not in (RUN_MODE_SCHEDULE, RUN_MODE_ONCE):
+    if mode not in RUN_MODES:
         out["run_mode"] = (
             RUN_MODE_ONCE
             if out.get("run_at") and not out.get("time")
@@ -151,6 +155,12 @@ def migrate_schedule(s: Dict[str, Any]) -> Dict[str, Any]:
             out["time"] = parsed.strftime("%H:%M")
     elif out["run_mode"] == RUN_MODE_SCHEDULE:
         out.pop("run_at", None)
+    elif out["run_mode"] == RUN_MODE_MANUAL:
+        out.pop("run_at", None)
+        if not str(out.get("time") or "").strip():
+            out["time"] = "20:00"
+        if out.get("days") is None:
+            out["days"] = []
     return out
 
 
@@ -236,8 +246,8 @@ def normalize(
         .strip()
         .lower()
     )
-    if run_mode not in (RUN_MODE_SCHEDULE, RUN_MODE_ONCE):
-        raise ScheduleError("run_mode must be schedule or once")
+    if run_mode not in RUN_MODES:
+        raise ScheduleError("run_mode must be schedule, once, or manual")
 
     t = str(raw.get("time", base.get("time")) or "").strip()
     days_in = raw.get("days", base.get("days"))
@@ -246,7 +256,17 @@ def normalize(
     run_at_raw = raw.get("run_at", base.get("run_at"))
     run_at_dt: Optional[datetime] = None
 
-    if run_mode == RUN_MODE_ONCE:
+    if run_mode == RUN_MODE_MANUAL:
+        # Saved only: no schedule fire and no auto once-run. Keep a
+        # placeholder time so legacy readers stay happy.
+        m_manual = _TIME_RE.match(t)
+        if not m_manual:
+            t = "20:00"
+        else:
+            t = f"{int(m_manual.group(1)):02d}:{m_manual.group(2)}"
+        days = []
+        run_at_dt = None
+    elif run_mode == RUN_MODE_ONCE:
         run_at_dt = parse_run_at(run_at_raw)
         if run_at_dt is None:
             # Allow "now" by using current London minute when run_at omitted on create
@@ -323,9 +343,11 @@ def slot_key(slot: datetime) -> str:
 
 
 def next_run(s: Dict[str, Any], now: Optional[float] = None) -> Optional[datetime]:
-    """Next London slot not yet fired (None when disabled)."""
+    """Next London slot not yet fired (None when disabled or manual)."""
     s = migrate_schedule(s)
     if not s.get("enabled"):
+        return None
+    if s.get("run_mode") == RUN_MODE_MANUAL:
         return None
     loc = _now_local(now)
     if s.get("run_mode") == RUN_MODE_ONCE:
@@ -355,6 +377,8 @@ def due_slot(s: Dict[str, Any], now: Optional[float] = None) -> Optional[datetim
     """Slot when it is due now (within the fire window, not fired)."""
     s = migrate_schedule(s)
     if not s.get("enabled"):
+        return None
+    if s.get("run_mode") == RUN_MODE_MANUAL:
         return None
     loc = _now_local(now)
     if s.get("run_mode") == RUN_MODE_ONCE:

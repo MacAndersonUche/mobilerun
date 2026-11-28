@@ -47,6 +47,33 @@ def test_normalize_once_run_at():
     assert s["id"].startswith("wf_")
 
 
+def test_normalize_manual_no_schedule_no_fire():
+    s = _sch(name="Best Apps", run_mode="manual", time="")
+    assert s["run_mode"] == "manual"
+    assert s["name"] == "Best Apps"
+    assert s["time"] == "20:00"
+    assert s["days"] == []
+    assert "run_at" not in s or not s.get("run_at")
+    now = _ts(2026, 11, 28, 20, 0)
+    assert ds.next_run(s, now) is None
+    assert ds.due_slot(s, now) is None
+    enriched = ds.with_next(s, now)
+    assert enriched["next_run"] is None
+    assert enriched["next_run_label"] is None
+    # Manual must not fire even when the placeholder time matches
+    saved, put = [], []
+    res = ds.fire_due(
+        now,
+        load=lambda: [s],
+        save=lambda x: saved.append(list(x)),
+        recent_jobs=lambda: [],
+        put_job=put.append,
+        reachable=lambda _d: True,
+    )
+    assert res == []
+    assert put == []
+
+
 def test_once_due_and_disables_after_fire():
     s = _sch(run_mode="once", run_at="2026-11-24T09:30")
     now = _ts(2026, 11, 24, 9, 31)
