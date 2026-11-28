@@ -478,10 +478,7 @@ def job_progress(job: Dict[str, Any]) -> Dict[str, int]:
 
 def _session_key(job: Dict[str, Any]) -> str:
     return str(
-        job.get("workflow_session_id")
-        or job.get("run_id")
-        or job.get("job_id")
-        or ""
+        job.get("workflow_session_id") or job.get("run_id") or job.get("job_id") or ""
     )
 
 
@@ -514,17 +511,13 @@ def latest_session_id(
     return None
 
 
-def session_jobs(
-    session_id: str, jobs: List[Dict[str, Any]]
-) -> List[Dict[str, Any]]:
+def session_jobs(session_id: str, jobs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """All child dating jobs for one workflow session (oldest first)."""
     sid = str(session_id or "")
     if not sid:
         return []
     matched = [
-        j
-        for j in (jobs or [])
-        if isinstance(j, dict) and _session_key(j) == sid
+        j for j in (jobs or []) if isinstance(j, dict) and _session_key(j) == sid
     ]
     # list_recent_jobs is newest first; reverse for chronological app order
     return list(reversed(matched))
@@ -576,7 +569,9 @@ def live_session(
     apps_out: List[Dict[str, Any]] = []
     running_job: Optional[Dict[str, Any]] = None
     for j in children:
-        pkg = str(j.get("dating_app") or (j.get("state") or {}).get("current_app") or "")
+        pkg = str(
+            j.get("dating_app") or (j.get("state") or {}).get("current_app") or ""
+        )
         if pkg and pkg not in RUN_APPS and "#" in pkg:
             continue  # skip internal like-after steps in UI
         st = str(j.get("status") or "")
@@ -601,11 +596,7 @@ def live_session(
 
     # Pending apps from the active job's remaining queue
     if running_job is not None:
-        remaining = [
-            q
-            for q in (running_job.get("run_queue") or [])
-            if q in RUN_APPS
-        ]
+        remaining = [q for q in (running_job.get("run_queue") or []) if q in RUN_APPS]
         seen = {a["app"] for a in apps_out}
         for pkg in remaining:
             if pkg in seen:

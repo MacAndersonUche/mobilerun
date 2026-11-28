@@ -156,7 +156,9 @@ def activity_payload_from_job(job: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "dry_run": bool(job.get("dry_run")),
         "device_id": job.get("device_id"),
         "current_step": int(st.get("steps") or 0),
-        "package": st.get("last_package") or st.get("current_app") or job.get("dating_app"),
+        "package": st.get("last_package")
+        or st.get("current_app")
+        or job.get("dating_app"),
         "screen": st.get("last_screen"),
         "last_action": st.get("last_action"),
         "last_reason": st.get("last_reason"),

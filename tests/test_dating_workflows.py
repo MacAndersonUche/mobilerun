@@ -274,7 +274,11 @@ def test_run_now_queues_when_active_instead_of_silent_skip():
         load=lambda: store,
         save=save,
         recent_jobs=lambda: [
-            {"job_id": "task_41d68f2ef4c4d808", "status": "running", "device_id": "android_x"}
+            {
+                "job_id": "task_41d68f2ef4c4d808",
+                "status": "running",
+                "device_id": "android_x",
+            }
         ],
         put_job=lambda _j: None,
         reachable=lambda _d: True,
