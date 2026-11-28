@@ -117,8 +117,11 @@ def test_fire_skips_when_run_active_or_offline():
         now,
         jobs=[{"job_id": "task_1", "status": "running", "device_id": "android_x"}],
     )
-    assert put == [] and "already active" in res[0]["result"]
-    assert "skipped" in s["last_result"]
+    # Active run: schedule is queued as pending instead of a silent skip
+    assert put == [] and "active run" in res[0]["result"]
+    assert res[0].get("pending") is True
+    assert s.get("pending_run") is True
+    assert "waiting" in (s.get("last_result") or "")
     s2 = _sch()
     res, _, put = _fire(s2, now, reachable=False)
     assert put == [] and res[0]["result"] == "skipped: phone offline"

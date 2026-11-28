@@ -422,6 +422,16 @@ def next_job_after(job: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if job.get("user_id"):
         nxt["user_id"] = job.get("user_id")
         nxt["owner"] = job.get("owner") or job.get("user_id")
+    # Workflow session metadata (config/status layer) must follow the chain
+    # so the portal can show live step X of N across apps.
+    for key in (
+        "schedule_id",
+        "workflow_id",
+        "workflow_session_id",
+        "workflow_name",
+    ):
+        if job.get(key):
+            nxt[key] = job[key]
     nxt["contact_scope"] = "new"
     return nxt
 

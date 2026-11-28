@@ -10,6 +10,11 @@ const outDir = path.join('..', 'docs', 'ui-screenshots');
 
 test.beforeAll(() => {
   fs.mkdirSync(outDir, { recursive: true });
+  try {
+    fs.mkdirSync('/opt/cursor/artifacts', { recursive: true });
+  } catch {
+    /* optional */
+  }
 });
 
 async function auth(page: import('@playwright/test').Page) {
@@ -20,8 +25,75 @@ async function auth(page: import('@playwright/test').Page) {
   });
 }
 
-async function mockApis(page: import('@playwright/test').Page) {
-  const workflows = [
+function freeAppsWorkflow(live?: Record<string, unknown>) {
+  return {
+    id: 'wf_free',
+    name: 'Free Apps',
+    enabled: false,
+    run_mode: 'schedule',
+    items: [
+      { app: 'com.facebook.katana', runs: 1, count: 5 },
+      { app: 'co.yellw.yellowapp', runs: 1, count: 5 },
+      { app: 'com.badoo.mobile', runs: 1, count: 5 },
+      { app: 'com.taggedapp', runs: 1, count: 5 },
+    ],
+    time: '20:00',
+    days: [],
+    dry_run: false,
+    device_id: 'android_x',
+    next_run_label: null,
+    steps_label: 'Facebook then Yubo then Badoo then Tagged',
+    last_result: 'run now: skipped: run already active (task_41d68f2ef4c4d808)',
+    last_session_id: 'task_live1',
+    live: live || {
+      session_id: 'task_live1',
+      status: 'running',
+      current_app: 'co.yellw.yellowapp',
+      current_app_label: 'Yubo',
+      step_index: 2,
+      step_total: 4,
+      progress: { swipes: 0, messages_sent: 3, failed: 0 },
+      apps: [
+        {
+          app: 'com.facebook.katana',
+          label: 'Facebook',
+          status: 'completed',
+          reason: 'sent 5',
+          progress: { swipes: 0, messages_sent: 5, failed: 0 },
+        },
+        {
+          app: 'co.yellw.yellowapp',
+          label: 'Yubo',
+          status: 'running',
+          reason: '',
+          progress: { swipes: 0, messages_sent: 3, failed: 0 },
+        },
+        {
+          app: 'com.badoo.mobile',
+          label: 'Badoo',
+          status: 'pending',
+          reason: '',
+          progress: { swipes: 0, messages_sent: 0, failed: 0 },
+        },
+        {
+          app: 'com.taggedapp',
+          label: 'Tagged',
+          status: 'pending',
+          reason: '',
+          progress: { swipes: 0, messages_sent: 0, failed: 0 },
+        },
+      ],
+      job_id: 'task_yubo',
+      pending_run: false,
+    },
+  };
+}
+
+async function mockApis(
+  page: import('@playwright/test').Page,
+  opts?: { devicesFail?: boolean; workflows?: unknown[] }
+) {
+  const workflows = opts?.workflows || [
     {
       id: 'wf_demo1',
       name: 'Evening Bumble',
@@ -34,6 +106,7 @@ async function mockApis(page: import('@playwright/test').Page) {
       device_id: 'android_x',
       next_run_label: 'Sat 28 Nov 20:00 London',
       steps_label: 'Bumble',
+      live: { status: 'idle', step_index: 0, step_total: 1, apps: [] },
     },
   ];
 
@@ -53,6 +126,20 @@ async function mockApis(page: import('@playwright/test').Page) {
         });
         return;
       }
+      if (method === 'POST' && /\/run\/?$/.test(url)) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            status: 'queued: waiting for active run to finish (task_41d68f2ef4c4d808)',
+            result: 'queued: waiting for active run to finish (task_41d68f2ef4c4d808)',
+            pending: true,
+            active_job_id: 'task_41d68f2ef4c4d808',
+            id: 'wf_demo1',
+          }),
+        });
+        return;
+      }
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -65,6 +152,14 @@ async function mockApis(page: import('@playwright/test').Page) {
       return;
     }
     if (url.includes('/api/devices')) {
+      if (opts?.devicesFail) {
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: 'devices unavailable' }),
+        });
+        return;
+      }
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -94,6 +189,15 @@ async function shot(page: import('@playwright/test').Page, name: string) {
   const project = test.info().project.name;
   const file = path.join(outDir, `${project}-workflows-${name}.png`);
   await page.screenshot({ path: file, fullPage: true });
+  try {
+    const art = path.join(
+      '/opt/cursor/artifacts',
+      `${project}-workflows-${name}.png`
+    );
+    await page.screenshot({ path: art, fullPage: true });
+  } catch {
+    /* optional */
+  }
 }
 
 test.describe('Workflows', () => {
@@ -139,5 +243,40 @@ test.describe('Workflows', () => {
     await expect(page.getByTestId('workflow-schedule-options')).toBeVisible();
     await expect(page.getByTestId('workflow-time')).toBeVisible();
     await shot(page, '04-schedule-choice');
+  });
+
+  test('live running card shows current app and progress', async ({ page }) => {
+    await auth(page);
+    await mockApis(page, { workflows: [freeAppsWorkflow()] });
+
+    await page.goto('/workflows');
+    await expect(page.getByTestId('workflows-page')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText('Free Apps')).toBeVisible();
+    const live = page.getByTestId('workflow-live-wf_free');
+    await expect(live).toBeVisible();
+    await expect(live).toContainText('Running');
+    await expect(live).toContainText('Yubo');
+    await expect(live).toContainText('step 2 of 4');
+    await expect(live).toContainText('messages sent');
+    await expect(page.getByTestId('workflow-apps-wf_free')).toContainText('Yubo: running');
+    await shot(page, '06-live-running');
+  });
+
+  test('saved list stays visible when devices fetch fails', async ({ page }) => {
+    await auth(page);
+    await mockApis(page, {
+      devicesFail: true,
+      workflows: [freeAppsWorkflow({ status: 'idle', step_index: 0, step_total: 4, apps: [] })],
+    });
+
+    await page.goto('/workflows');
+    await expect(page.getByTestId('workflows-page')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText('Free Apps')).toBeVisible();
+    await expect(page.getByTestId('workflow-empty')).toHaveCount(0);
+    await expect(page.getByTestId('workflows-device-hint')).toBeVisible();
+    await expect(page.getByTestId('workflows-device-hint')).toContainText(
+      'Saved workflows still show'
+    );
+    await shot(page, '07-list-devices-fail');
   });
 });

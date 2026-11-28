@@ -149,14 +149,14 @@ def activity_payload_from_job(job: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         }
     st = job.get("state") or {}
     steps = steps_with_urls(list(st.get("steps_detail") or []))
-    return {
+    payload = {
         "job_id": job.get("job_id"),
         "status": job.get("status"),
         "mode": job.get("kind") or job.get("mode") or "agent",
         "dry_run": bool(job.get("dry_run")),
         "device_id": job.get("device_id"),
         "current_step": int(st.get("steps") or 0),
-        "package": st.get("last_package") or st.get("current_app"),
+        "package": st.get("last_package") or st.get("current_app") or job.get("dating_app"),
         "screen": st.get("last_screen"),
         "last_action": st.get("last_action"),
         "last_reason": st.get("last_reason"),
@@ -164,5 +164,17 @@ def activity_payload_from_job(job: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "openers_sent": st.get("openers_sent"),
         "replies_sent": st.get("replies_sent"),
         "swipes_done": st.get("swipes_done"),
+        "live_likes_done": st.get("live_likes_done"),
+        "live_messages_done": st.get("live_messages_done"),
         "updated_at": job.get("updated_at") or job.get("created_at"),
     }
+    # Workflow-started dating runs: surface the workflow name on Dating live activity
+    if job.get("workflow_name"):
+        payload["workflow_name"] = job.get("workflow_name")
+    if job.get("workflow_id") or job.get("schedule_id"):
+        payload["workflow_id"] = job.get("workflow_id") or job.get("schedule_id")
+    if job.get("workflow_session_id"):
+        payload["workflow_session_id"] = job.get("workflow_session_id")
+    elif job.get("run_id"):
+        payload["workflow_session_id"] = job.get("run_id")
+    return payload

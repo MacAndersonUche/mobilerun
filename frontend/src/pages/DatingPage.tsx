@@ -673,11 +673,15 @@ export default function DatingPage() {
     );
   };
 
+  const workflowName =
+    activity?.workflow_name || status?.activity?.workflow_name || null;
   const statusLabel = !status?.running
     ? 'Stopped'
     : status.paused
       ? 'Paused'
-      : 'Running';
+      : workflowName
+        ? `Running · ${workflowName}`
+        : 'Running';
 
   return (
     <div className="mr-page space-y-6">

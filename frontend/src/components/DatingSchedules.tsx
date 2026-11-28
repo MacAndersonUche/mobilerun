@@ -1,5 +1,5 @@
 /** Dating workflows: multi-select apps, save as Run once or Schedule. */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import {
   CalendarClock,
@@ -35,6 +35,14 @@ import {
   validTime,
   workflowStepsLabel,
 } from '../lib/datingSchedule';
+import {
+  isWorkflowRunning,
+  progressLine,
+  readWorkflowsCache,
+  workflowLiveLabel,
+  workflowsFromPayload,
+  writeWorkflowsCache,
+} from '../lib/workflowLive';
 
 type Props = {
   authHeaders: () => Record<string, string>;
@@ -59,7 +67,9 @@ const blankSelection = (): DatingSchedule => ({
 
 export default function DatingSchedules(props: Props) {
   const { authHeaders, appName, pageMode } = props;
-  const [list, setList] = useState<DatingSchedule[]>([]);
+  const [list, setList] = useState<DatingSchedule[]>(() =>
+    readWorkflowsCache<DatingSchedule>()
+  );
   const [selection, setSelection] = useState<DatingSchedule>(blankSelection());
   const [edit, setEdit] = useState<DatingSchedule | null>(null);
   const [saveOpen, setSaveOpen] = useState(false);
@@ -68,17 +78,36 @@ export default function DatingSchedules(props: Props) {
   const [runWhen, setRunWhen] = useState<'now' | 'later'>('now');
   const [runAt, setRunAt] = useState('');
   const [err, setErr] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const listRef = useRef(list);
+  listRef.current = list;
 
   const url = `${getBackendUrl()}/api/dating/workflows`;
 
-  const load = async () => {
+  const applyList = (workflows: DatingSchedule[]) => {
+    // Never filter by device: saved workflows always list, even when Devices
+    // is flaky or deviceId is empty.
+    setList(workflows);
+    writeWorkflowsCache(workflows);
+    setLoadError(null);
+  };
+
+  const load = async (opts?: { quiet?: boolean }) => {
     try {
       const r = await axios.get(url, { headers: authHeaders() });
-      const workflows: DatingSchedule[] =
-        r.data.workflows || r.data.schedules || [];
-      setList(workflows);
+      const parsed = workflowsFromPayload(r.data);
+      if (parsed === null) {
+        // Bad payload: keep cache, surface error
+        if (!opts?.quiet) {
+          setLoadError('Could not read workflows. Showing last saved list.');
+        }
+        return listRef.current;
+      }
+      const workflows = parsed as DatingSchedule[];
+      applyList(workflows);
       for (const s of workflows) {
         if (!s.id || !s.dry_run) continue;
         try {
@@ -93,19 +122,42 @@ export default function DatingSchedules(props: Props) {
       }
       if (workflows.some((s) => s.dry_run)) {
         const again = await axios.get(url, { headers: authHeaders() });
-        setList(again.data.workflows || again.data.schedules || []);
+        const againParsed = workflowsFromPayload(again.data);
+        if (againParsed) applyList(againParsed as DatingSchedule[]);
       }
+      return workflows;
     } catch {
-      /* page shows the main error */
+      // Failed fetch must NOT blank the list. Keep cache / previous rows.
+      if (!opts?.quiet) {
+        setLoadError(
+          listRef.current.length
+            ? 'Could not refresh workflows. Showing last saved list.'
+            : 'Could not load workflows. Retry in a moment.'
+        );
+      }
+      return listRef.current;
     }
   };
   useEffect(() => {
     load();
   }, []);
 
+  // Poll while any workflow session is running or pending
+  useEffect(() => {
+    const needsPoll = list.some(
+      (s) => isWorkflowRunning(s.live) || s.pending_run || s.live?.pending_run
+    );
+    if (!needsPoll) return;
+    const t = setInterval(() => {
+      load({ quiet: true });
+    }, 2500);
+    return () => clearInterval(t);
+  }, [list]);
+
   const call = async (fn: () => Promise<unknown>) => {
     setBusy(true);
     setErr(null);
+    setNotice(null);
     try {
       await fn();
       await load();
@@ -117,6 +169,45 @@ export default function DatingSchedules(props: Props) {
           : 'Could not save workflow'
       );
       return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runNow = async (s: DatingSchedule) => {
+    if (!s.id) return;
+    setBusy(true);
+    setErr(null);
+    setNotice(null);
+    try {
+      const r = await axios.post(
+        `${url}/${s.id}/run`,
+        {},
+        { headers: authHeaders() }
+      );
+      const status = String(r.data?.status || r.data?.result || '');
+      if (r.data?.pending || /waiting for active run/i.test(status)) {
+        setNotice(
+          `Run now queued. Waiting for the active run (${r.data?.active_job_id || 'on this phone'}) to finish.`
+        );
+      } else if (r.data?.skipped || /^skipped:/i.test(status)) {
+        setNotice(
+          status.startsWith('skipped:')
+            ? `Run now skipped: ${status.replace(/^skipped:\s*/i, '')}`
+            : `Run now skipped: ${status || 'a run is already active'}`
+        );
+      } else if (status === 'queued' || r.data?.job_id) {
+        setNotice('Run now started.');
+      } else if (status) {
+        setNotice(`Run now: ${status}`);
+      }
+      await load();
+    } catch (e) {
+      setErr(
+        axios.isAxiosError(e)
+          ? String(e.response?.data?.detail || e.message)
+          : 'Could not run workflow'
+      );
     } finally {
       setBusy(false);
     }
@@ -484,17 +575,36 @@ export default function DatingSchedules(props: Props) {
         )}
       </div>
       <p className="text-xs text-mute">
-        London time. Dating apps run one after another, like Start. A workflow
-        is skipped if a run is already going or the phone is offline.
+        London time. Dating apps run one after another, like Start. If a run is
+        already going, Run now is queued until the phone is free.
       </p>
       {err && (
         <div className="text-sm text-red-300" data-testid="workflow-error">
           {err}
         </div>
       )}
+      {notice && (
+        <div
+          className="text-sm text-amber-100/95"
+          data-testid="workflow-notice"
+          role="status"
+        >
+          {notice}
+        </div>
+      )}
+      {loadError && (
+        <div
+          className="text-sm text-amber-200/90"
+          data-testid="workflow-load-error"
+        >
+          {loadError}
+        </div>
+      )}
 
-      {list.length === 0 && !edit && !saveOpen && (
-        <p className="text-sm text-mute">No workflows yet.</p>
+      {list.length === 0 && !edit && !saveOpen && !loadError && (
+        <p className="text-sm text-mute" data-testid="workflow-empty">
+          No workflows yet.
+        </p>
       )}
       {list.map((s) => (
         <div
@@ -507,10 +617,58 @@ export default function DatingSchedules(props: Props) {
             <div className="text-xs text-mute">
               Steps: {workflowStepsLabel(s, appName) || 'none'}
             </div>
-            <div className="text-xs text-mute">
-              Next: {s.enabled ? s.next_run_label || 'none' : 'paused'}
-              {s.last_result ? ` · Last: ${s.last_result}` : ''}
-            </div>
+            {isWorkflowRunning(s.live) ? (
+              <div
+                className="text-xs text-emerald-300"
+                data-testid={`workflow-live-${s.id}`}
+              >
+                {workflowLiveLabel(s.live)}
+                {s.live?.session_id ? (
+                  <span className="text-mute">
+                    {' '}
+                    · session {s.live.session_id}
+                  </span>
+                ) : null}
+              </div>
+            ) : s.pending_run || s.live?.pending_run ? (
+              <div
+                className="text-xs text-amber-200"
+                data-testid={`workflow-pending-${s.id}`}
+              >
+                Queued · waiting for the active run to finish
+              </div>
+            ) : s.live &&
+              ['completed', 'failed'].includes(
+                String(s.live.status || '').toLowerCase()
+              ) ? (
+              <div
+                className="text-xs text-mute"
+                data-testid={`workflow-live-${s.id}`}
+              >
+                {workflowLiveLabel(s.live, s.last_result)}
+              </div>
+            ) : (
+              <div className="text-xs text-mute">
+                Next: {s.enabled ? s.next_run_label || 'none' : 'paused'}
+                {s.last_result ? ` · Last: ${s.last_result}` : ''}
+              </div>
+            )}
+            {isWorkflowRunning(s.live) && s.live?.apps && s.live.apps.length > 0 && (
+              <ul
+                className="mt-1 space-y-0.5 text-xs text-mute"
+                data-testid={`workflow-apps-${s.id}`}
+              >
+                {s.live.apps.map((a, i) => (
+                  <li key={`${a.app}-${i}`}>
+                    {a.label || a.app}: {a.status}
+                    {a.status === 'running' && progressLine(a.progress)
+                      ? ` (${progressLine(a.progress)})`
+                      : ''}
+                    {a.status === 'failed' && a.reason ? ` (${a.reason})` : ''}
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -519,11 +677,7 @@ export default function DatingSchedules(props: Props) {
               disabled={busy}
               className="tap-target inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2 py-1 text-xs text-white hover:bg-rose-500 disabled:opacity-50"
               data-testid={`workflow-run-${s.id}`}
-              onClick={() =>
-                call(() =>
-                  axios.post(`${url}/${s.id}/run`, {}, { headers: authHeaders() })
-                )
-              }
+              onClick={() => runNow(s)}
             >
               <Play size={12} /> Run now
             </button>

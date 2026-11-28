@@ -17,6 +17,9 @@ export type ActivityPayload = {
   last_action?: string | null;
   last_reason?: string | null;
   steps?: ActivityStep[];
+  workflow_name?: string | null;
+  workflow_id?: string | null;
+  workflow_session_id?: string | null;
 };
 
 export { activityJobActive };
@@ -53,9 +56,13 @@ export default function LiveActivityFeed({
       status={activity?.status || 'idle'}
       taskId={activity?.job_id}
       instruction={
-        activity?.dry_run
-          ? `${activity?.mode || 'mode'} · dry-run`
-          : activity?.mode || undefined
+        activity?.workflow_name
+          ? activity.dry_run
+            ? `Workflow ${activity.workflow_name} · dry-run`
+            : `Workflow ${activity.workflow_name}`
+          : activity?.dry_run
+            ? `${activity?.mode || 'mode'} · dry-run`
+            : activity?.mode || undefined
       }
       result={activity?.last_action || undefined}
       steps={activity?.steps || []}
