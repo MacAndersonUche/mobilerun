@@ -268,7 +268,7 @@ async def fabs_sso_link(auth: dict = Depends(optional_verify_token)):
     Mint a Fabs SSO token for authenticated portal users.
 
     Returns a URL with token in the fragment for single sign-on to Auto-Fab.
-    Only works for signed-in portal users (admin/Mac).
+    Always mints sub=Mac (Auto-Fab only accepts Mac). Requires a signed-in portal user.
     """
     if auth is None:
         raise HTTPException(
@@ -288,15 +288,10 @@ async def fabs_sso_link(auth: dict = Depends(optional_verify_token)):
             detail="Fabs SSO is not configured. Set FABS_SSO_SECRET environment variable.",
         )
 
-    username = "Mac"
-    email = (auth.get("email") or "").lower()
-    if email and "@" in email:
-        local_part = email.split("@")[0]
-        if local_part and local_part != "admin":
-            username = local_part.capitalize()
-
+    # Auto-Fab only accepts sub == "Mac". Never derive the subject from the
+    # portal email local-part (Cognito/Google emails broke SSO every click).
     try:
-        url = create_fabs_sso_link(username)
+        url = create_fabs_sso_link("Mac")
         return {"url": url}
     except ValueError as e:
         raise HTTPException(

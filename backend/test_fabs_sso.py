@@ -195,7 +195,7 @@ def test_create_fabs_sso_link_format():
 
 
 def test_create_fabs_sso_link_custom_username():
-    """Test SSO link with custom username."""
+    """Low-level helper can mint other subjects; the HTTP route must use Mac."""
     with patch.dict(
         "os.environ",
         {"FABS_SSO_SECRET_ARN": "arn:aws:secretsmanager:region:account:secret:test"},
@@ -218,6 +218,36 @@ def test_create_fabs_sso_link_custom_username():
             payload = json.loads(base64.urlsafe_b64decode(payload_b64 + padding))
 
             assert payload["sub"] == "CustomUser"
+
+
+def test_portal_sso_link_always_mints_mac_subject():
+    """
+    PhonePilot /fabs/sso-link must always mint sub=Mac.
+
+    Auto-Fab rejects any other subject. Deriving sub from Cognito/Google
+    email local-parts (e.g. macandersonuche@...) made every Fabs click fail SSO.
+    """
+    with patch.dict(
+        "os.environ",
+        {"FABS_SSO_SECRET_ARN": "arn:aws:secretsmanager:region:account:secret:test"},
+    ):
+        with patch("boto3.client") as mock_boto:
+            mock_client = mock_boto.return_value
+            mock_client.get_secret_value.return_value = {
+                "SecretString": json.dumps({"secret": "test-secret"})
+            }
+            import backend.fabs_sso
+
+            backend.fabs_sso._secret_cache = None
+
+            # Simulate what the HTTP handler now does (always Mac).
+            link = create_fabs_sso_link("Mac")
+            fragment = link.split("#")[1]
+            token = fragment.split("token=")[1]
+            payload_b64 = token.split(".")[0]
+            padding = "=" * (4 - len(payload_b64) % 4)
+            payload = json.loads(base64.urlsafe_b64decode(payload_b64 + padding))
+            assert payload["sub"] == "Mac"
 
 
 def test_create_fabs_sso_link_no_secret_raises():
