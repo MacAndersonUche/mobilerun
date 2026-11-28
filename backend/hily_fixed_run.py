@@ -23,13 +23,19 @@ allowance 0 → stop, paywall → Back, never Crush) with its Discover fallback
 switched off: when Likes sent has no envelopes left the message phase ends
 and any remaining Finder likes still run.
 
+Finder likes start ONLY after messages are finished or the message-limit
+paywall was hit. While messages are still owed, Likes sent stays on the
+messaging path (open envelope → type → send). After the switch, Likes sent
+must leave for Finder (heart taps) — never Back-loop on Activity.
+
 Deck recovery (25 Nov 2026): the Finder tab tap is at the right coords
 (verified against Mac's 24 Nov video: the tab sits at (142, 2190)), but
 the live run tapped it 3x and the deck never appeared — the planner
 re-tapped every cycle with no wait, so the executor's same-decision guard
 stopped the run before the deck could load. Recovery is now a bounded
 ladder — tab, wait, Back, tab, wait — then an honest fail naming the
-screen state, never the same tap twice in a row.
+screen state, never the same tap twice in a row. On Likes sent / Activity
+during the likes phase the ladder is Finder-tab only (never Back).
 """
 
 from __future__ import annotations
@@ -40,6 +46,7 @@ from typing import Any, Dict, List, Optional, Tuple
 try:
     from dm_heuristics import (
         _fp,
+        _parse_compact_nodes,
         _tree_id_center,
         hily_back_from_photo_viewer,
         hily_dismiss_popup,
@@ -55,6 +62,7 @@ try:
 except ImportError:  # pragma: no cover
     from backend.dm_heuristics import (  # type: ignore
         _fp,
+        _parse_compact_nodes,
         _tree_id_center,
         hily_back_from_photo_viewer,
         hily_dismiss_popup,
@@ -84,9 +92,13 @@ PLANNER = "hily_fixed_run"
 LIKE_XY = (750, 1959)  # verified S21 map; Crush (540,1959) is never tapped
 PKG = "com.hily.app"
 FINDER_TAB_XY = (142, 2190)
+# Finder is ~13% width × 91% height of the S21+ portrait (1080x2400).
+FINDER_TAB_X_FRAC = 0.13
+FINDER_TAB_Y_FRAC = 0.9125
 MAX_RECOVER = 10
 MAX_LIKES = 500
 MESSAGE_CAP = 5  # Hily free first messages per run
+MAX_LIKES_SENT_FINDER = 4  # bounded Likes-sent → Finder tab tries
 
 # Finder recovery ladder, one rung per cycle (25 Nov 2026): the rungs are
 # deliberately all different, so the executor's same-decision guard can
@@ -103,6 +115,8 @@ _FINDER_RECOVER_LADDER = (
     "back",
     "tab",
 )
+# On Activity / Likes sent during likes phase: never Back (it loops there).
+_LIKES_SENT_TO_FINDER_LADDER = ("tab", "wait", "tab", "wait")
 
 _RE = re.compile(r"\bfixed\s+hily\s+(?:message\s+(\d+)\s+)?likes\s+(\d+)", re.I)
 
@@ -125,6 +139,83 @@ def likes_to_do(msgs: int, max_likes: int) -> int:
     Likes only (msgs=0): all max_likes are Finder hearts.
     """
     return max(0, int(max_likes) - int(msgs))
+
+
+def hily_on_likes_sent_screen(tree: str) -> bool:
+    """Activity → Likes sent (envelopes / tab), not the Finder deck."""
+    blob = (tree or "").lower()
+    if "likes sent" not in blob:
+        return False
+    if hily_on_finder(tree, _log=False) or hily_on_mbm(tree):
+        return False
+    # Activity chrome, or Likes-sent tab / envelopes
+    return (
+        "activity" in blob
+        or "chat_request" in blob
+        or "bottomnavtab_4" in blob
+        or "visitors" in blob
+    )
+
+
+def finder_tab_xy(tree: str = "") -> Tuple[int, int, str]:
+    """Finder bottom-nav: a11y first, then S21 map, then scaled fractions."""
+    c = _tree_id_center(tree, "bottomNavTab_1", "id/bottomNavTab_1")
+    if c:
+        return int(c[0]), int(c[1]), "a11y"
+    for n in _parse_compact_nodes(tree or ""):
+        lab = f"{n.get('text') or ''} {n.get('desc') or ''} {n.get('label') or ''}".lower()
+        if lab.strip() == "finder" and n.get("x") is not None:
+            return int(n["x"]), int(n["y"]), "a11y"
+    # Infer screen size from node bounds when possible. S21+-class
+    # portraits keep the verified map; other sizes scale.
+    max_r = max_b = 0
+    for n in _parse_compact_nodes(tree or ""):
+        max_r = max(max_r, int(n.get("x2") or 0), int(n.get("x") or 0))
+        max_b = max(max_b, int(n.get("y2") or 0), int(n.get("y") or 0))
+    if (
+        max_r >= 800
+        and max_b >= 1600
+        and not (1000 <= max_r <= 1080 and 2100 <= max_b <= 2400)
+    ):
+        return (
+            int(max_r * FINDER_TAB_X_FRAC),
+            int(max_b * FINDER_TAB_Y_FRAC),
+            "scaled",
+        )
+    return FINDER_TAB_XY[0], FINDER_TAB_XY[1], "xy"
+
+
+def _leave_likes_sent_for_finder(hr: Dict[str, Any], tree: str) -> Dict[str, Any]:
+    """Likes phase on Likes sent / Activity → Finder tab only (never Back)."""
+    n = int(hr.get("_ls_finder_n") or 0) + 1
+    hr["_ls_finder_n"] = n
+    if n > MAX_LIKES_SENT_FINDER:
+        return _act(
+            "fail",
+            "hily_run_likes_sent_stuck",
+            f"Hily still on Likes sent after {MAX_LIKES_SENT_FINDER} Finder "
+            f"tab tries — stop ({int(hr.get('likes') or 0)} likes)",
+            False,
+        )
+    rung = _LIKES_SENT_TO_FINDER_LADDER[(n - 1) % len(_LIKES_SENT_TO_FINDER_LADDER)]
+    if rung == "wait":
+        return _act(
+            "wait",
+            "hily_run_likes_sent_wait",
+            "Hily left Likes sent for Finder — wait for the deck",
+            False,
+            seconds=1.2,
+            delay_s=1.2,
+        )
+    x, y, src = finder_tab_xy(tree)
+    return _act(
+        "tap",
+        "hily_run_likes_sent_to_finder",
+        f"Leave Hily Likes sent → Finder tab ({src}, try {n})",
+        False,
+        x=x,
+        y=y,
+    )
 
 
 def finder_without_card_nodes(tree: str) -> bool:
@@ -294,13 +385,20 @@ def plan_hily_fixed_run(
             "paywall_done",
             "message_limit",
         )
-        if (
-            a is None
-            or (a.get("action") == "done")
+        msgs_done = sent >= msgs and (
+            (a or {}).get("action") == "done"
+            or step in ("hily_fixed_fc_done", "hily_fixed_fc_message_limit")
+        )
+        # Finder likes ONLY after: configured message count, message-limit
+        # paywall, allowance exhausted, or no envelopes left. Never switch
+        # just because the planner returned None while messages are still owed.
+        end_messages = bool(
+            message_limit
+            or msgs_done
             or out_of_targets
-            or message_limit
-            or (stopped and a.get("action") != "press_button")
-        ):
+            or (stopped and (a or {}).get("action") != "press_button")
+        )
+        if end_messages:
             if message_limit:
                 hr["msg_end"] = (
                     f"sent {sent}/{msgs} — message limit reached, switched to likes"
@@ -309,10 +407,12 @@ def plan_hily_fixed_run(
                 hr["msg_end"] = f"sent {sent}/{msgs}" + (
                     " (no more Likes-sent envelopes)" if out_of_targets else ""
                 )
+            hr["messages_complete"] = True
             # Message "done" / limit must not end the job when Finder likes remain.
             if extra_likes > 0 and likes < extra_likes:
                 hr["phase"] = "likes"
                 hr["recover"] = 0
+                hr.pop("_ls_finder_n", None)
                 return plan_hily_fixed_run(
                     instruction,
                     ui_tree,
@@ -323,18 +423,48 @@ def plan_hily_fixed_run(
                 )
             hr["phase"] = "finished"
             return _act("done", "hily_run_done", _finish_reason(), False)
+        if a is None:
+            # Still owe messages — stay on the messaging path (Likes sent /
+            # Activity → envelope), never jump to Finder likes.
+            return _act(
+                "wait",
+                "hily_run_msg_wait",
+                f"Hily messaging — waiting for Likes sent / composer "
+                f"({sent}/{msgs} sent)",
+                False,
+                seconds=1.0,
+                delay_s=1.0,
+            )
         return _mark(a)
 
     if phase == "finished":
         return _act("done", "hily_run_done", _finish_reason(), False)
 
     # Finder like phase: target is likes_to_do (0 when max_likes == messages).
+    # Guard: do not heart-like while messages are still owed (unless likes-only).
+    if msgs > 0 and not hr.get("messages_complete") and int(hr.get("sent") or 0) < msgs:
+        hr["phase"] = "message"
+        return plan_hily_fixed_run(
+            instruction,
+            ui_tree,
+            history,
+            state=st,
+            dry_run=dry_run,
+            message=message,
+        )
     target_likes = extra_likes
     if target_likes <= 0 or likes >= target_likes:
         hr["phase"] = "finished"
         return _act("done", "hily_run_done", _finish_reason(), False)
 
     # ---- Finder like phases ----
+    # After message-limit / message done: leave Likes sent for Finder hearts.
+    # Never Back here — that loops on Activity / Likes sent.
+    if hily_on_likes_sent_screen(ui_tree) and not hily_on_finder(ui_tree, _log=False):
+        _drop_unverified_like(hr)
+        return _leave_likes_sent_for_finder(hr, ui_tree)
+    hr.pop("_ls_finder_n", None)
+
     # r49: a match popup (or the chat it opened) → free bank message first
     if is_match_popup(ui_tree) or (hr.get("match") or {}).get("open"):
         ia = handle_interrupt(ui_tree, hr, _bank_text(message), PLANNER)
@@ -450,6 +580,10 @@ def plan_hily_fixed_run(
     # ...): every rung is different, so the executor's same-decision guard
     # can never fire on recovery, and the run fails honestly naming the
     # screen instead of "Fixed swipe stuck ... not on deck".
+    # Likes sent / Activity: Finder-tab only (Back loops on that screen).
+    if hily_on_likes_sent_screen(ui_tree):
+        _drop_unverified_like(hr)
+        return _leave_likes_sent_for_finder(hr, ui_tree)
     n = int(hr.get("recover") or 0) + 1
     hr["recover"] = n
     if n > MAX_RECOVER:
@@ -485,25 +619,15 @@ def plan_hily_fixed_run(
             False,
             button="back",
         )
-    # rung == "tab": tap the Finder tab (tree-resolved, else the map xy).
-    # The try number is in the reason so one tab tap never shares a
-    # decision key with the next.
+    # rung == "tab": tap the Finder tab (a11y → map/scaled).
     tab_try = (n + 2) // 3
-    c = _tree_id_center(ui_tree, "bottomNavTab_1", "id/bottomNavTab_1")
-    if c:
-        return _act(
-            "tap",
-            "hily_run_finder_tab",
-            f"Open Hily Finder tab (try {tab_try})",
-            False,
-            x=int(c[0]),
-            y=int(c[1]),
-        )
+    x, y, src = finder_tab_xy(ui_tree)
+    step = "hily_run_finder_tab" if src == "a11y" else "hily_run_finder_tab_xy"
     return _act(
         "tap",
-        "hily_run_finder_tab_xy",
-        f"Open Hily Finder tab (map xy, try {tab_try})",
+        step,
+        f"Open Hily Finder tab ({src}, try {tab_try})",
         False,
-        x=FINDER_TAB_XY[0],
-        y=FINDER_TAB_XY[1],
+        x=x,
+        y=y,
     )

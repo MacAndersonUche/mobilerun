@@ -334,11 +334,24 @@ def _discover_tab_executed(history: List[str]) -> bool:
     A Discover tap on the launcher / PhonePilot screen before open must not
     count (28 Nov 2026 task_dde81c: tap(105,2196) on PhonePilot, then Hinge
     opened on Matches and the heart ladder never left Matches).
+
+    Executor history is usually ``Tapped "Discover" — Open Hinge Discover
+    tab…`` (label present), not ``tap(x,y) — …``. #127 only matched the
+    ``tap(`` form, so post-open Discover never counted and the photo-heart
+    ladder never ran.
     """
     start = _last_hinge_open_idx(history) + 1
     for h in (history or [])[start:]:
         hl = str(h).lower()
-        if hl.startswith("tap(") and "discover tab" in hl:
+        # Executor: Tapped "Discover" — Open Hinge Discover tab (nav xy)
+        if 'tapped "discover"' in hl or "tapped 'discover'" in hl:
+            return True
+        # Planner/test form: tap(110,2195) — Open Hinge Discover tab …
+        if hl.startswith("tap(") and (
+            "discover tab" in hl or "open hinge discover" in hl
+        ):
+            return True
+        if "hinge_open_discover" in hl and (hl.startswith("tap(") or "tapped" in hl):
             return True
     return False
 
@@ -1009,24 +1022,37 @@ def plan_hinge_fixed_first_contact(
             "hinge_fixed_fc_dry_discover",
         )
 
-    # Land on Discover AFTER the latest Hinge open before any heart tap.
-    # A Discover tap that ran on PhonePilot/launcher before open must not
-    # count (28 Nov 2026 task_dde81c — stayed on Matches, heart ladder
-    # opened existing chats). Mid-ladder (heart_tries > 0) after a
-    # post-open Discover continues on the deck. Bounded; never paid.
+    # Discover + photo-heart gate (restore early-28-Nov heart behaviour,
+    # keep #127 post-open Discover fix):
+    # - Require a Discover tap AFTER the latest Hinge open (not PhonePilot).
+    # - Once the heart ladder has started on this open, do not steal back to
+    #   Discover (baseline 02:00 28 Nov: heart_tries == 0 guard).
+    # - On reopen, state may still hold a stale heart_tries from the previous
+    #   open — clear it when no photo-heart ran after the latest open.
     post_open_discover = _discover_tab_executed(history)
+    heart_tries = int(bulk.get("heart_tries") or 0)
+    open_idx = _last_hinge_open_idx(history)
+    heart_after_open = False
+    if open_idx >= 0:
+        for h in (history or [])[open_idx + 1 :]:
+            if "photo heart" in str(h).lower():
+                heart_after_open = True
+                break
+    if heart_tries > 0 and open_idx >= 0 and not heart_after_open:
+        bulk["heart_tries"] = 0
+        heart_tries = 0
+        bulk.pop("_discover_waited", None)
+        bulk.pop("_tab_retry", None)
     if (
         not post_open_discover
         and not bulk.get("awaiting_sheet")
         and not str(bulk.get("_bc") or "")
         and int(bulk.get("done") or 0) == 0
+        and heart_tries == 0
     ):
         n_tab = int(bulk.get("_tab_retry") or 0) + 1
         bulk["_tab_retry"] = n_tab
         bulk["_opened_discover"] = True
-        # Fresh Discover after open/reopen — restart the heart ladder on
-        # the deck, never continue Matches-row taps from a prior open.
-        bulk["heart_tries"] = 0
         st["bulk_message_new"] = bulk
         if n_tab > 4:
             return _fp(

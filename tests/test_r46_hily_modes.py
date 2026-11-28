@@ -351,10 +351,11 @@ def test_no_envelopes_left_still_runs_remaining_likes():
     # likes_to_do(2, 5) = 3 — do not finish the job on message done
     assert st["hily_run"]["phase"] == "likes"
     assert a["action"] != "done"
-    # Off Finder (still on Activity) → recover toward Finder, not job done
+    # Off Finder (still on Activity / Likes sent) → Finder tab, not job done
     assert a["fastpath_step"] in (
         "hily_run_finder_tab",
         "hily_run_finder_tab_xy",
+        "hily_run_likes_sent_to_finder",
         "hily_run_fixed_like_swipe",
     )
     a2 = plan_hily_fixed_run("fixed hily message 2 likes 5", FINDER, [], state=st)
