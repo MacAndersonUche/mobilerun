@@ -229,6 +229,7 @@ console.log('datingRun ok');
   a(datingAppGroup('com.taggedapp') === 'works', 'Tagged works (messages sending)');
   a(datingAppGroup('com.facebook.katana') === 'works', 'Facebook works (verified live 5/5)');
   a(DATING_APP_GROUPS.find((g) => g.id === 'works')?.title === 'Working', 'Working label');
+  const { isComingSoonApp } = await import('./datingRun.ts');
   a(datingAppGroup('com.affinityapps.blk') === 'coming-soon', 'BLK coming soon');
   a(datingAppGroup('com.takimi.android') === 'coming-soon', 'Taimi coming soon');
   a(datingAppGroup('com.tinder') === 'coming-soon', 'Tinder coming soon');
@@ -238,6 +239,10 @@ console.log('datingRun ok');
   a(datingAppGroup('com.threesome.swingers.threefun') === 'coming-soon', '3Fun coming soon');
   a(datingAppGroup('com.myyearbook.m') === 'coming-soon', 'MeetMe coming soon');
   a(datingAppGroup('com.whatsapp') === null, 'WhatsApp in no group');
+  a(isComingSoonApp('com.tinder'), 'isComingSoonApp Tinder');
+  a(isComingSoonApp('com.affinityapps.blk'), 'isComingSoonApp BLK');
+  a(!isComingSoonApp('com.bumble.app'), 'isComingSoonApp Bumble false');
+  a(!isComingSoonApp('enterprises.dating.boo'), 'isComingSoonApp Boo false');
   a(isBlockedApp('com.takimi.android'), 'Taimi blocked');
   a(!isBlockedApp('com.badoo.mobile'), 'Badoo not blocked');
   a(canRunFromCard('com.badoo.mobile'), 'Badoo card runnable');
@@ -268,15 +273,18 @@ console.log('datingRun ok');
     { package: 'com.takimi.android' },
     { package: 'enterprises.dating.boo' },
     { package: 'com.myyearbook.m' },
+    { package: 'social.breeze.breeze_app' },
+    { package: 'com.getpure.pure' },
   ]);
   assert.deepEqual(grouped.map((g) => g.group.id), ['works', 'coming-soon']);
   assert.deepEqual(grouped[0].apps.map((x) => x.package), [
-    'com.badoo.mobile', 'com.bumble.app', 'com.hily.app', 'co.yellw.yellowapp',
-    'co.hinge.app', 'com.taggedapp', 'com.facebook.katana',
+    'com.badoo.mobile', 'com.bumble.app', 'enterprises.dating.boo', 'com.hily.app',
+    'co.yellw.yellowapp', 'co.hinge.app', 'com.taggedapp', 'com.facebook.katana',
   ]);
   assert.deepEqual(grouped[1].apps.map((x) => x.package), [
-    'com.tinder', 'enterprises.dating.boo', 'com.threesome.swingers.threefun',
-    'com.myyearbook.m', 'com.affinityapps.blk', 'com.takimi.android',
+    'com.tinder', 'social.breeze.breeze_app', 'com.getpure.pure',
+    'com.threesome.swingers.threefun', 'com.myyearbook.m', 'com.affinityapps.blk',
+    'com.takimi.android',
   ]);
   // an app in no group falls into "Apps to come", never vanishes
   const withNew = groupDatingCards([{ package: 'com.example.new' }, { package: 'com.badoo.mobile' }]);

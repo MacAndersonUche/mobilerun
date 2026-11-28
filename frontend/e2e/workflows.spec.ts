@@ -112,6 +112,16 @@ test.describe('Workflows', () => {
     await expect(page.getByText(/Next:/)).toBeVisible();
     await shot(page, '01-list');
 
+    // Coming soon apps are hidden (same DATING_APP_GROUPS source as Dating page)
+    await expect(page.getByTestId('workflow-app-com.bumble.app')).toBeVisible();
+    await expect(page.getByTestId('workflow-app-enterprises.dating.boo')).toBeVisible();
+    await expect(page.getByTestId('workflow-app-com.tinder')).toHaveCount(0);
+    await expect(page.getByTestId('workflow-app-com.affinityapps.blk')).toHaveCount(0);
+    await expect(page.getByTestId('workflow-app-com.takimi.android')).toHaveCount(0);
+    await expect(page.getByTestId('workflow-app-social.breeze.breeze_app')).toHaveCount(0);
+    await expect(page.getByText('Coming soon')).toHaveCount(0);
+    await shot(page, '05-supported-apps-only');
+
     await page.getByTestId('workflow-app-com.bumble.app').check();
     await expect(page.getByTestId('workflow-save-as')).toBeVisible();
     await page.getByTestId('workflow-save-as').click();

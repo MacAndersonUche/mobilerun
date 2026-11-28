@@ -7,6 +7,7 @@ import {
   clampRunCount,
   hasLikeCap,
   hasRunMode,
+  isComingSoonApp,
   runModeFor,
 } from './datingRun.ts';
 
@@ -72,10 +73,10 @@ export function normalizeRunAt(v: string): string {
   return `${m[1]}T${m[2].padStart(2, '0')}:${m[3]}`;
 }
 
-/** Body for create/update: runnable apps only, runs/count clamped. */
+/** Body for create/update: working runnable apps only, runs/count clamped. */
 export function scheduleBody(s: DatingSchedule) {
   const items = s.items
-    .filter((i) => RUNNABLE_APPS.includes(i.app))
+    .filter((i) => RUNNABLE_APPS.includes(i.app) && !isComingSoonApp(i.app))
     .map((i) => ({
       app: i.app,
       runs: clampRuns(i.runs),

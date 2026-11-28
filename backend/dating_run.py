@@ -22,6 +22,28 @@ from typing import Any, Dict, List, Optional, Tuple
 
 DEFAULT_COUNT = 5
 
+# Portal "coming soon" packages — keep in sync with frontend
+# ``DATING_APP_GROUPS`` id=coming-soon in frontend/src/lib/datingRun.ts.
+# Workflow create/update rejects these; existing saved workflows skip them
+# at run time. Do not remove from RUN_APPS (automation trees stay as-is).
+COMING_SOON_APPS = frozenset(
+    {
+        "com.tinder",
+        "social.breeze.breeze_app",
+        "com.getpure.pure",
+        "com.threesome.swingers.threefun",
+        "com.myyearbook.m",
+        "com.affinityapps.blk",
+        "com.takimi.android",
+    }
+)
+
+
+def is_coming_soon(pkg: Optional[str]) -> bool:
+    """True when the Dating page marks this package as coming soon."""
+    return bool(pkg) and str(pkg) in COMING_SOON_APPS
+
+
 # package -> (app key, kind, per-run cap or None = count from the trigger)
 RUN_APPS: Dict[str, Tuple[str, str, Optional[int]]] = {
     "co.hinge.app": ("hinge", "first_contact", None),

@@ -42,6 +42,7 @@ try:
         MAX_LIKES,
         RUN_APPS,
         build_job,
+        is_coming_soon,
         resolve_package,
     )
 except ImportError:  # pragma: no cover
@@ -55,6 +56,7 @@ except ImportError:  # pragma: no cover
         MAX_LIKES,
         RUN_APPS,
         build_job,
+        is_coming_soon,
         resolve_package,
     )
 
@@ -159,12 +161,37 @@ def normalize(
     if not isinstance(raw, dict):
         raise ScheduleError("workflow must be an object")
     base = migrate_schedule(dict(existing or {}))
+    items_explicit = "items" in raw
     items_in = raw.get("items", base.get("items"))
     items: List[Dict[str, Any]] = []
     for it in items_in or []:
         if not isinstance(it, dict):
             continue
-        pkg = resolve_package(str(it.get("app") or ""))
+        raw_app = str(it.get("app") or "")
+        pkg = resolve_package(raw_app)
+        # Coming soon: reject on create/update when the client sent items;
+        # keep legacy saved rows so pause/partial updates do not break.
+        if is_coming_soon(pkg) or is_coming_soon(raw_app):
+            if items_explicit:
+                label = (
+                    RUN_APPS.get(pkg or "", (raw_app or "app",))[0].title()
+                    if pkg and pkg in RUN_APPS
+                    else (raw_app or "app")
+                )
+                raise ScheduleError(f"{label} is coming soon")
+            try:
+                runs = int(it.get("runs") or 1)
+                count = int(it.get("count") or 5)
+            except (TypeError, ValueError):
+                runs, count = 1, 5
+            items.append(
+                {
+                    "app": pkg or raw_app,
+                    "runs": max(1, min(MAX_RUNS_PER_APP, runs)),
+                    "count": max(1, min(MAX_COUNT, count)),
+                }
+            )
+            continue
         if not pkg or pkg not in RUN_APPS:
             raise ScheduleError(f"app not runnable: {it.get('app')}")
         try:
@@ -353,11 +380,17 @@ def due_slot(s: Dict[str, Any], now: Optional[float] = None) -> Optional[datetim
 
 
 def build_queue(s: Dict[str, Any]) -> Tuple[List[str], Dict[str, int]]:
-    """Run queue (each app repeated ``runs`` times) + per-app counts."""
+    """Run queue (each app repeated ``runs`` times) + per-app counts.
+
+    Coming soon apps in a legacy saved workflow are skipped so fire/run
+    does not break.
+    """
     queue: List[str] = []
     counts: Dict[str, int] = {}
     for it in s.get("items") or []:
         pkg = it["app"]
+        if is_coming_soon(pkg):
+            continue
         counts[pkg] = int(it.get("count") or 5)
         for _ in range(int(it.get("runs") or 1)):
             queue.append(pkg)
@@ -476,6 +509,9 @@ def queue_workflow_job(
         res["result"] = "skipped: phone offline"
         return res
     queue, counts = build_queue(s)
+    if not queue:
+        res["result"] = "skipped: no runnable apps"
+        return res
     job = build_job(
         device_id=did,
         queue=queue,

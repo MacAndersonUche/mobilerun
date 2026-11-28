@@ -45,6 +45,22 @@ assert.deepEqual(body.days, []);
 assert.equal(body.dry_run, false);
 assert.equal(body.run_mode, 'schedule');
 
+// Coming soon apps (Dating page DATING_APP_GROUPS) are dropped from the body
+const bodySoon = scheduleBody({
+  enabled: true,
+  items: [
+    { app: 'com.bumble.app', runs: 1, count: 10 },
+    { app: 'com.tinder', runs: 1, count: 5 },
+    { app: 'com.affinityapps.blk', runs: 1, count: 5 },
+  ],
+  time: '20:00',
+  days: [],
+  dry_run: false,
+  device_id: 'android_x',
+  run_mode: 'schedule',
+});
+assert.deepEqual(bodySoon.items, [{ app: 'com.bumble.app', runs: 1, count: 10 }]);
+
 const once = scheduleBody({
   enabled: true,
   items: [{ app: 'com.bumble.app', runs: 1, count: 10 }],
