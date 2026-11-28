@@ -404,7 +404,11 @@ def test_blind_sheet_after_heart_tap_never_retaps_heart():
     # Never another heart tap while the sheet may be open.
     tree = (FIX / "hinge_empty_tree.xml").read_text(encoding="utf-8")
     st = _blind_sheet_state()
-    hist = ["Opened Hinge", "Open Hinge Discover tab", "Hinge Discover photo heart"]
+    hist = [
+        "Opened Hinge",
+        "tap(110,2195) — Open Hinge Discover tab (nav xy)",
+        "Hinge Discover photo heart",
+    ]
     acts = [
         plan_hinge_fixed_first_contact(
             "send 2 first contact messages on Hinge",
@@ -439,7 +443,11 @@ def test_blind_sheet_then_box_appears_types_verified():
     empty = (FIX / "hinge_empty_tree.xml").read_text(encoding="utf-8")
     sheet = (FIX / "hinge_like_sheet.xml").read_text(encoding="utf-8")
     st = _blind_sheet_state()
-    hist = ["Opened Hinge", "Open Hinge Discover tab", "Hinge Discover photo heart"]
+    hist = [
+        "Opened Hinge",
+        "tap(110,2195) — Open Hinge Discover tab (nav xy)",
+        "Hinge Discover photo heart",
+    ]
     act = plan_hinge_fixed_first_contact(
         "send 2 first contact messages on Hinge",
         empty,

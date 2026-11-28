@@ -183,6 +183,7 @@ def find_bottom_nav_target(
     *,
     prefer_labels: Sequence[str] = (),
     screen_h: int = 2400,
+    screen_w: int = 1080,
 ) -> Optional[Tuple[int, int, str]]:
     """Bottom 15% band: match labels / ids, else left-of-center chats guess."""
     y_min = int(screen_h * 0.85)
@@ -195,9 +196,29 @@ def find_bottom_nav_target(
                 continue
             if want in low or low == want:
                 return (x, y, lab or want)
-    # Unlabeled: pick leftmost bottom clickable-ish (often Discover/Home),
-    # then a mid-left chats band — caller may force vision.
+    # Unlabeled: when Discover/deck is preferred, take the LEFTMOST bottom
+    # node (Hinge Discover H ≈ 9% width). Never Matches (~70% on 1080).
     if nodes:
+        prefer_discover = any(
+            w
+            in (
+                "discover",
+                "people",
+                "encounters",
+                "explore",
+                "meet",
+                "browse",
+                "finder",
+                "nearby",
+            )
+            for w in wants
+        )
+        if prefer_discover:
+            left_max = max(120, int(screen_w * 0.28))
+            left = sorted((n for n in nodes if n[0] <= left_max), key=lambda t: t[0])
+            if left:
+                x, y, lab = left[0]
+                return (x, y, lab or "discover")
         # Prefer x in chats band ~200–450 on 1080
         chats = [n for n in nodes if 180 <= n[0] <= 480]
         if chats:
@@ -211,9 +232,21 @@ def find_bottom_nav_target(
 
 def _prefer_nav_for_instruction(instruction: str) -> List[str]:
     low = (instruction or "").lower()
-    if any(k in low for k in ("reply", "message", "chat", "inbox", "dm")):
-        return ["chats", "messages", "inbox", "chat", "matches", "connections"]
-    if any(k in low for k in ("swipe", "like", "pass", "discover", "deck")):
+    # First-contact / new-people / deck goals → Discover (leftmost), never
+    # Matches — "send N first contact messages" must not prefer chats.
+    if any(
+        k in low
+        for k in (
+            "first contact",
+            "first-contact",
+            "new people",
+            "swipe",
+            "like",
+            "pass",
+            "discover",
+            "deck",
+        )
+    ):
         return [
             "discover",
             "people",
@@ -223,6 +256,8 @@ def _prefer_nav_for_instruction(instruction: str) -> List[str]:
             "finder",
             "nearby",
         ]
+    if any(k in low for k in ("reply", "message", "chat", "inbox", "dm")):
+        return ["chats", "messages", "inbox", "chat", "matches", "connections"]
     return []
 
 
@@ -401,7 +436,12 @@ def next_stuck_action(
 
     if stage == "bottom_nav":
         prefs = _prefer_nav_for_instruction(instruction)
-        hit = find_bottom_nav_target(ui_tree, prefer_labels=prefs, screen_h=screen_h)
+        hit = find_bottom_nav_target(
+            ui_tree,
+            prefer_labels=prefs,
+            screen_h=screen_h,
+            screen_w=screen_w,
+        )
         if hit:
             x, y, lab = hit
             _log_stuck(state, f"step={step} bottom_nav '{lab}' @({x},{y})")
@@ -416,8 +456,25 @@ def next_stuck_action(
                 "_stuck": stage,
                 "needs_vision": not bool(lab and lab.lower() in prefs),
             }
-        # Unlabeled band: chats-ish x on 1080
-        x, y = int(screen_w * 0.32), int(screen_h * 0.92)
+        # Unlabeled band: Discover/deck goals → leftmost (~9%); else chats-ish
+        prefer_discover = any(
+            p
+            in (
+                "discover",
+                "people",
+                "encounters",
+                "explore",
+                "meet",
+                "browse",
+                "finder",
+                "nearby",
+            )
+            for p in prefs
+        )
+        if prefer_discover:
+            x, y = int(screen_w * 0.09), int(screen_h * 0.915)
+        else:
+            x, y = int(screen_w * 0.32), int(screen_h * 0.92)
         _log_stuck(state, f"step={step} bottom_nav band @({x},{y}) vision")
         return {
             "action": "tap",

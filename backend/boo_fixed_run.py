@@ -302,18 +302,41 @@ def boo_send_button(
 
 
 def boo_on_deck(tree: str) -> bool:
-    """Boo discovery screen: package match + (like button readable OR profile card pattern)."""
+    """Boo discovery screen: package match + card / action-row chrome.
+
+    Live Boo (28 Nov 2026) often splits name and age (``Kim`` + ``Female 24``)
+    and labels the free pass control ``Pass`` instead of ``Like``. Older
+    name+age / Like detectors alone returned False on a real deck, so
+    handle_interrupt Back'd the splash and closed the app.
+    """
     if PKG not in _pkg(tree):
         return False
     nodes = _parse_compact_nodes(tree)
+    labels = [_label(n) for n in nodes]
+    blob = " ".join(labels).lower()
     has_like = any(
         _LIKE_LAB.match(_label(n)) or "like" in str(n.get("id") or "").lower()
         for n in nodes
         if n.get("clickable") and not n.get("editable")
     )
-    has_card = any(_NAME_RE.match(_label(n)) for n in nodes)
+    has_pass = any(lab.strip().lower() == "pass" for lab in labels)
+    has_looking = "looking for" in blob
+    has_love = "send a love" in blob
+    has_card = any(_NAME_RE.match(lab) for lab in labels if lab)
+    has_name = any(
+        re.match(r"^[A-Z][\w''\-]{1,20}$", lab)
+        for lab in labels
+        if lab and lab.lower() not in ("boo", "pass", "filter", "verified", "translate")
+    )
+    has_gender_age = any(_GENDER_AGE.match(lab) for lab in labels if lab)
     no_composer = not any(n.get("editable") for n in nodes)
-    return (has_like or has_card) and no_composer
+    if not no_composer:
+        return False
+    if has_like or has_card:
+        return True
+    if has_pass or has_looking or has_love:
+        return True
+    return bool(has_name and has_gender_age)
 
 
 def boo_on_message_composer(tree: str) -> bool:
@@ -350,6 +373,33 @@ def _act(kind: str, step: str, reason: str, **kw: Any) -> Dict[str, Any]:
     }
     a.update(kw)
     return _fp(a, step)
+
+
+def _recent_open(history: Optional[List[Any]], fr: Dict[str, Any]) -> bool:
+    """True when Boo was just opened and the discovery deck may still be loading."""
+    if int(fr.get("settle_n") or 0) > 0 and int(fr.get("settle_n") or 0) < 5:
+        return True
+    for h in reversed(list(history or [])[-8:]):
+        hl = str(h).lower()
+        if "opened boo" in hl or ("open boo" in hl and "tap(" not in hl):
+            return True
+        if "open_app" in hl and "boo" in hl:
+            return True
+        if hl.startswith("tap(") or "typed " in hl or "swiped" in hl:
+            break
+    return False
+
+
+def _settle_wait(fr: Dict[str, Any]) -> Dict[str, Any]:
+    n = int(fr.get("settle_n") or 0) + 1
+    fr["settle_n"] = n
+    return _act(
+        "wait",
+        "boo_settle",
+        f"{NAME}: opening — wait for discovery cards (never Back on splash)",
+        seconds=1.5,
+        delay_s=1.5,
+    )
 
 
 def _drop(fr: Dict[str, Any]) -> None:
@@ -595,6 +645,7 @@ def plan_boo_fixed_run(
         if phase == "message":
             if boo_on_deck(ui_tree):
                 fr["recover"] = 0
+                fr["settle_n"] = 0
                 sig = boo_card_sig(ui_tree)
                 done_sigs = fr.setdefault("done_sigs", [])
                 if sig and sig in done_sigs:
@@ -619,8 +670,14 @@ def plan_boo_fixed_run(
                             y=xy[1],
                         )
             elif PKG in pk:
+                # Splash / loading after open: wait, never Back (Back closes Boo).
+                if _recent_open(history, fr) and not boo_on_deck(ui_tree):
+                    return _settle_wait(fr)
                 ia = handle_interrupt(ui_tree, fr, text, PLANNER, **kw)
                 if ia:
+                    step = str(ia.get("fastpath_step") or "")
+                    if step.endswith("_int_back") and _recent_open(history, fr):
+                        return _settle_wait(fr)
                     return ia
                 n_try = int(fr.get("msg_recover") or 0) + 1
                 fr["msg_recover"] = n_try
@@ -639,6 +696,7 @@ def plan_boo_fixed_run(
                 fr["recover"] = r
                 if r > MAX_RECOVER:
                     return _act("fail", "boo_lost", f"Could not open {NAME}")
+                fr["settle_n"] = 0
                 return _act(
                     "open_app", "boo_open", f"Open {NAME}", app=NAME, package=PKG
                 )
@@ -665,6 +723,7 @@ def plan_boo_fixed_run(
             return ia
     if boo_on_deck(ui_tree):
         fr["recover"] = 0
+        fr["settle_n"] = 0
         fr.pop("match", None)
         sig = boo_card_sig(ui_tree)
         if fr.get("awaiting"):
@@ -703,9 +762,16 @@ def plan_boo_fixed_run(
     _drop(fr)
     if dry_run:
         return None
+    # After open_app, Boo's splash/loading tree is not yet the deck. Waiting
+    # keeps the app open; Back closes it (28 Nov task_971af0d3 — open/Back loop).
+    if PKG in pk and _recent_open(history, fr) and not boo_on_deck(ui_tree):
+        return _settle_wait(fr)
     ia = handle_interrupt(ui_tree, fr, text, PLANNER, **kw)
     if ia:
-        if not str(ia.get("fastpath_step") or "").endswith("_int_back"):
+        step = str(ia.get("fastpath_step") or "")
+        if step.endswith("_int_back") and _recent_open(history, fr):
+            return _settle_wait(fr)
+        if not step.endswith("_int_back"):
             fr["interrupts"] = int(fr.get("interrupts") or 0) + 1
             if fr["interrupts"] <= 40:
                 return ia
@@ -718,7 +784,11 @@ def plan_boo_fixed_run(
             f"{NAME}: could not get back to the cards after {MAX_RECOVER} tries ({likes} likes)",
         )
     if PKG not in pk:
+        fr["settle_n"] = 0
         return _act("open_app", "boo_open", f"Open {NAME}", app=NAME, package=PKG)
+    # Prefer one settle wait before Back when the tree is sparse (splash).
+    if int(fr.get("settle_n") or 0) < 3 and len(ui_tree or "") < 2500:
+        return _settle_wait(fr)
     return _act(
         "press_button", "boo_back", f"{NAME}: Back toward the cards", button="back"
     )

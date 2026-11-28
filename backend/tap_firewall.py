@@ -745,13 +745,14 @@ def guard_tap_action(
         ).strip()
         confirmed = (vision_confirmed_label or "").strip().lower()
         want_l = want.lower()
+        step = str(action.get("fastpath_step") or "").lower()
         vision_ok = bool(confirmed) and (
             (want_l and want_l in confirmed)
             or any(tok in confirmed for tok in _VISION_ALLOW_TOKENS)
         )
         # Still refuse paid tokens even with vision
         paid_hit = any(
-            p in confirmed or p in want_l
+            p in confirmed or p in want_l or p in step
             for p in (
                 "rose",
                 "crush",
@@ -763,9 +764,21 @@ def guard_tap_action(
                 "spotlight",
             )
         )
+        # Known free Discover/home nav on empty-tree apps (Hinge Matches/
+        # Discover have no a11y). Keep map/scaled leftmost-H taps working
+        # without a vision round-trip — never paid.
+        discover_nav = (not paid_hit) and (
+            step == "hinge_open_discover"
+            or "discover tab" in want_l
+            or str(action.get("label") or "").strip().lower() == "discover"
+        )
         if vision_ok and not paid_hit:
             out = dict(action)
             out["_tap_firewall"] = "vision_confirmed"
+            return out
+        if discover_nav:
+            out = dict(action)
+            out["_tap_firewall"] = "discover_nav_empty_allow"
             return out
         return {
             "action": "fail",
@@ -890,11 +903,24 @@ def guard_tap_action(
                 "got it",
             )
         )
+        # Hinge Discover leftmost-H nav on sparse/blind trees (no node at
+        # the map/scaled point). Allow without vision — never paid.
+        step = str(action.get("fastpath_step") or "").lower()
+        want_l = want.lower()
+        discover_nav = (not _paid_tokens_in(blob)) and (
+            step == "hinge_open_discover"
+            or "discover tab" in want_l
+            or str(action.get("label") or "").strip().lower() == "discover"
+        )
         if vision_ok or free_point:
             out = dict(action)
             out["_tap_firewall"] = (
                 "vision_confirmed" if vision_ok else "point_labels_free"
             )
+            return out
+        if discover_nav:
+            out = dict(action)
+            out["_tap_firewall"] = "discover_nav_empty_allow"
             return out
         # Soft recover — do NOT hard-fail the job (cloud_agent soft path)
         reason = (

@@ -242,9 +242,15 @@ def _off_discover(tree: str) -> Optional[str]:
     if not (tree or "").strip() or hinge_on_like_sheet(tree):
         return None
     try:
-        from dm_heuristics import _parse_compact_nodes as _pc
+        from dm_heuristics import (
+            _parse_compact_nodes as _pc,
+            hinge_on_matches as _hom,
+        )
     except ImportError:  # pragma: no cover
-        from backend.dm_heuristics import _parse_compact_nodes as _pc  # type: ignore
+        from backend.dm_heuristics import (  # type: ignore
+            _parse_compact_nodes as _pc,
+            hinge_on_matches as _hom,
+        )
     nodes = _pc(tree)
     labels = [
         (
@@ -269,7 +275,7 @@ def _off_discover(tree: str) -> Optional[str]:
             and "send a message" not in blob
         ):
             return "thread"
-    if "matches" in top or "your turn" in blob or "their turn" in blob:
+    if _hom(tree) or "matches" in top or "your turn" in blob or "their turn" in blob:
         return "Matches"
     if "standouts" in top:
         return "Standouts"
@@ -303,11 +309,34 @@ def _is_thread(tree: str) -> bool:
     return False
 
 
+def _last_hinge_open_idx(history: List[str]) -> int:
+    """Index of the latest Hinge open/reopen in history (-1 if none)."""
+    last = -1
+    for i, h in enumerate(history or []):
+        hl = str(h).lower()
+        if "opened hinge" in hl:
+            last = i
+            continue
+        if "reopen hinge" in hl or ("reopen" in hl and "hinge" in hl):
+            last = i
+            continue
+        if "launch_intent" in hl and "hinge" in hl:
+            last = i
+            continue
+        if "open_app" in hl and "hinge" in hl and "discover" not in hl:
+            last = i
+    return last
+
+
 def _discover_tab_executed(history: List[str]) -> bool:
-    """The Discover tab tap really ran (an executed ``tap(x,y) — …`` entry),
-    not just planned — a stuck-recovery wait or a firewall soft-skip can
-    replace it, and the planner must not assume it is on Discover."""
-    for h in history[-12:]:
+    """Discover tab tap that ran AFTER the latest Hinge open.
+
+    A Discover tap on the launcher / PhonePilot screen before open must not
+    count (28 Nov 2026 task_dde81c: tap(105,2196) on PhonePilot, then Hinge
+    opened on Matches and the heart ladder never left Matches).
+    """
+    start = _last_hinge_open_idx(history) + 1
+    for h in (history or [])[start:]:
         hl = str(h).lower()
         if hl.startswith("tap(") and "discover tab" in hl:
             return True
@@ -379,7 +408,9 @@ def _send_like_action(tree: str, planner: str, reason_suffix: str) -> Dict[str, 
     )
 
 
-def _leave_likes_you(bulk: Dict[str, Any], planner: str) -> Dict[str, Any]:
+def _leave_likes_you(
+    bulk: Dict[str, Any], planner: str, *, tree: str = ""
+) -> Dict[str, Any]:
     """Tap the Discover tab to leave Likes You — bounded. If the tab tap
     never lands, fail honestly instead of tapping it every cycle until the
     executor's same-decision guard stops the run."""
@@ -398,7 +429,7 @@ def _leave_likes_you(bulk: Dict[str, Any], planner: str) -> Dict[str, Any]:
             },
             "hinge_fixed_fc_likes_you_fail",
         )
-    act = hinge_open_discover_tab(planner=planner)
+    act = hinge_open_discover_tab(planner=planner, tree=tree)
     act["reason"] = (
         f"Leave Hinge Likes You (Boost/HingeX showing) → Discover " f"({planner})"
     )
@@ -539,7 +570,7 @@ def plan_hinge_fixed_first_contact(
         return popup
 
     if _on_likes_you(ui_tree) and not hinge_on_like_sheet(ui_tree):
-        return _leave_likes_you(bulk, planner)
+        return _leave_likes_you(bulk, planner, tree=ui_tree)
 
     text = allowed_message(message, state=st, store=bulk)
 
@@ -955,7 +986,7 @@ def plan_hinge_fixed_first_contact(
     # Not on the like sheet — leave Likes You / Standouts, then tap the
     # photo heart. Never vision, never Dating Intent / Rewind / Rose.
     if _on_likes_you(ui_tree):
-        return _leave_likes_you(bulk, planner)
+        return _leave_likes_you(bulk, planner, tree=ui_tree)
 
     if dry_run:
         bulk["done"] = target
@@ -978,53 +1009,52 @@ def plan_hinge_fixed_first_contact(
             "hinge_fixed_fc_dry_discover",
         )
 
-    hist = " ".join(history[-16:]).lower()
-    if "discover" not in hist and "photo heart" not in hist and "likes you" not in hist:
-        # First live step: land on Discover even if the tree is empty.
-        if not bulk.get("_opened_discover"):
-            bulk["_opened_discover"] = True
-            st["bulk_message_new"] = bulk
-            act = hinge_open_discover_tab(planner=planner)
-            return act
-    # r53: the first Discover tab tap was planned but never ran (the
-    # executor's stuck recovery replaced it with a wait; Hinge stayed on
-    # Matches, whose tree is blind, and the photo-heart ladder then tapped
-    # a match row). On a blind tree, re-issue the tab tap until history
-    # shows it executed (bounded) before any heart tap.
+    # Land on Discover AFTER the latest Hinge open before any heart tap.
+    # A Discover tap that ran on PhonePilot/launcher before open must not
+    # count (28 Nov 2026 task_dde81c — stayed on Matches, heart ladder
+    # opened existing chats). Mid-ladder (heart_tries > 0) after a
+    # post-open Discover continues on the deck. Bounded; never paid.
+    post_open_discover = _discover_tab_executed(history)
     if (
-        bulk.get("_opened_discover")
-        and not _deck_readable(ui_tree)
-        and not _discover_tab_executed(history)
+        not post_open_discover
         and not bulk.get("awaiting_sheet")
+        and not str(bulk.get("_bc") or "")
         and int(bulk.get("done") or 0) == 0
-        and int(bulk.get("heart_tries") or 0) == 0
     ):
         n_tab = int(bulk.get("_tab_retry") or 0) + 1
         bulk["_tab_retry"] = n_tab
+        bulk["_opened_discover"] = True
+        # Fresh Discover after open/reopen — restart the heart ladder on
+        # the deck, never continue Matches-row taps from a prior open.
+        bulk["heart_tries"] = 0
         st["bulk_message_new"] = bulk
         if n_tab > 4:
             return _fp(
                 {
                     "action": "fail",
                     "reason": (
-                        f"Hinge Discover tab tap never ran — stop before "
-                        f"any blind heart tap, nothing sent ({planner})"
+                        f"Hinge Discover tab tap never ran after open — "
+                        f"stop before any blind heart tap, nothing sent "
+                        f"({planner})"
                     ),
                     "planner": planner,
                     "llm_provider": None,
                 },
                 "hinge_fixed_fc_tab_fail",
             )
-        act = hinge_open_discover_tab(planner=planner)
-        act["reason"] = (
-            f"Open Hinge Discover tab again — the last tap did not run " f"({planner})"
-        )
+        act = hinge_open_discover_tab(planner=planner, tree=ui_tree)
+        if n_tab > 1:
+            act["reason"] = (
+                f"Open Hinge Discover tab again — need a post-open "
+                f"leftmost-H tap ({planner})"
+            )
         return act
 
     # r45 (Mac: "stuck in Matches, doesn't click the Discover H"): off
-    # Discover → a chat thread backs out; Matches / Standouts / Profile tap
-    # the H tab (leftmost). Never the blind photo-heart tap there (it opened
-    # a match row). Capped, no AI.
+    # Discover → a chat thread backs out once, then taps Discover (never
+    # Back twice — that exits Hinge onto the launcher). Matches /
+    # Standouts / Profile tap the H tab (leftmost). Never the blind
+    # photo-heart tap there (it opened a match row). Capped, no AI.
     off = _off_discover(ui_tree)
     if off:
         n = int(bulk.get("_recover_n") or 0) + 1
@@ -1041,6 +1071,16 @@ def plan_hinge_fixed_first_contact(
                 "hinge_fixed_fc_recover_fail",
             )
         if off == "thread":
+            n_back = int(bulk.get("_thread_back_n") or 0) + 1
+            bulk["_thread_back_n"] = n_back
+            st["bulk_message_new"] = bulk
+            if n_back > 1:
+                act = hinge_open_discover_tab(planner=planner, tree=ui_tree)
+                act["reason"] = (
+                    f"Hinge left chat — tap the H Discover tab "
+                    f"(never Back out of Hinge) ({planner})"
+                )
+                return act
             return _fp(
                 {
                     "action": "press_button",
@@ -1051,10 +1091,12 @@ def plan_hinge_fixed_first_contact(
                 },
                 "hinge_fixed_fc_thread_back",
             )
-        act = hinge_open_discover_tab(planner=planner)
+        bulk.pop("_thread_back_n", None)
+        act = hinge_open_discover_tab(planner=planner, tree=ui_tree)
         act["reason"] = f"Hinge on {off} — tap the H Discover tab ({planner})"
         return act
     bulk["_recover_n"] = 0
+    bulk.pop("_thread_back_n", None)
 
     # The deck needs a moment after the Discover tab tap: the live run
     # tapped the heart straight into a still-loading screen. Wait once —
