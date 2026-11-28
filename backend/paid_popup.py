@@ -16,7 +16,8 @@ Close / X / Skip / Cancel / Dismiss > Back. Never Continue, Buy, Upgrade,
 Subscribe, Try, Get, Unlock, Allow.
 
 Real popup trees covered by tests: Badoo Buy Credits, BLK Get Boost, BLK
-Super Like, Taimi GOLD, Yubo Infinity, Hily paywall. Others are guesses.
+Super Like, Taimi GOLD, Yubo Infinity, Hily paywall, Boo Infinity. Others
+are guesses.
 """
 
 from __future__ import annotations
@@ -37,7 +38,8 @@ _PRICE_RE = re.compile(
 _PAID_WORDS = re.compile(
     r"premium|\bgold\b|platinum|\bplus\b|boost|super ?like|superswipe|super swipe|coins?\b"
     r"|credits?\b|\bvip\b|spotlight|\broses?\b|\bblast\b|upgrade|subscri|\btrial\b|unlock"
-    r"|infinity|yubucks|hingex|\bcrush\b|major crush|unlock features|big bundle",
+    r"|infinity|yubucks|hingex|\bcrush\b|major crush|unlock features|big bundle"
+    r"|unlimited loves|boo infinity|best match faster",
     re.I,
 )
 _PAID_CTA = re.compile(
@@ -85,6 +87,13 @@ def is_paid_popup(tree: str) -> bool:
         "major crush" in blob_l and "with no subscription or commitment" in blob_l
     ):
         return True
+    # Boo daily-limit full-screen BOO INFINITY sheet (28 Nov 2026 owner photo)
+    if (
+        "boo infinity" in blob_l
+        or "unlimited loves" in blob_l
+        or "find your best match faster" in blob_l
+    ):
+        return True
     if _PRICE_RE.search(blob):
         return True
     if not _PAID_WORDS.search(blob):
@@ -92,6 +101,16 @@ def is_paid_popup(tree: str) -> bool:
     clickable = [n for n in nodes if n.get("clickable")]
     cta = any(_PAID_CTA.match(_label(n).lower().strip(" .!")) for n in clickable)
     return cta and len(clickable) <= 6
+
+
+def is_boo_infinity_paywall(tree: str) -> bool:
+    """Full-screen Boo Infinity / Unlimited Loves daily-limit sheet."""
+    blob = " ".join(_label(n) for n in _parse_compact_nodes(tree or "")).lower()
+    return (
+        "boo infinity" in blob
+        or "unlimited loves" in blob
+        or "find your best match faster" in blob
+    )
 
 
 def paid_close_target(tree: str) -> Optional[Tuple[int, int, str]]:
@@ -135,6 +154,15 @@ def paid_popup_action(
                         )
                         + 1
                     )
+    # Boo Infinity is the daily free limit: mark the fixed Boo run so after
+    # the X close it ends as done (not failed, no retries / likes continue).
+    if is_boo_infinity_paywall(tree):
+        br = st.setdefault("boo_run", {})
+        if isinstance(br, dict):
+            br["_daily_limit"] = True
+            if br.get("awaiting"):
+                br["awaiting"] = False
+                br["unverified"] = int(br.get("unverified") or 0) + 1
     n = int(st.get("paid_popup_n") or 0) + 1
     st["paid_popup_n"] = n
     st["paid_popups_closed"] = int(st.get("paid_popups_closed") or 0) + 1
