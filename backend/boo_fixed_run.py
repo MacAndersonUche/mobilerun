@@ -27,6 +27,9 @@ Behaviour:
   - Never tap anything paid: rocket, lightning, pink heart if it's a super like,
     coins/premium/paywall screens. If the message arrow hits a paywall (free
     messages used up), dismiss and stop messaging, then continue with likes.
+  - Boo Infinity daily-limit sheet (Unlimited Loves / Find your best match
+    faster): tap top-left X only (never CONTINUE or plans), then END the run
+    as done with note 'daily limit reached' so a workflow can move on.
   - Handle harmless popups.
   - Message text only from opener library (MESSAGE_BANK fallback).
   - No dashes in UI text.
@@ -101,6 +104,9 @@ _DECK_EMPTY = (
     "0 left",
 )
 
+# Top-left X on the Boo Infinity sheet (S21+ map; a11y Close preferred).
+CLOSE_XY = (74, 160)
+
 
 def _label(n: Dict[str, Any]) -> str:
     return str(n.get("text") or n.get("label") or n.get("desc") or "").strip()
@@ -113,6 +119,53 @@ def _pkg(tree: str) -> str:
 
 def _blob(tree: str) -> str:
     return " ".join(_label(n) for n in _parse_compact_nodes(tree)).lower()
+
+
+def is_boo_infinity_paywall(tree: str) -> bool:
+    """Full-screen BOO INFINITY / Unlimited Loves daily-limit sheet."""
+    try:
+        from paid_popup import is_boo_infinity_paywall as _shared
+    except ImportError:  # pragma: no cover
+        from backend.paid_popup import is_boo_infinity_paywall as _shared  # type: ignore
+
+    return bool(_shared(tree))
+
+
+def _paywall_close_xy(tree: str) -> Tuple[int, int]:
+    """Top-left X on the Infinity sheet — never CONTINUE or a plan row."""
+    try:
+        from paid_popup import paid_close_target
+    except ImportError:  # pragma: no cover
+        from backend.paid_popup import paid_close_target  # type: ignore
+
+    hit = paid_close_target(tree)
+    if hit and int(hit[1]) < 400 and int(hit[0]) < 250:
+        return int(hit[0]), int(hit[1])
+    for n in _parse_compact_nodes(tree):
+        x, y = int(n.get("x") or 0), int(n.get("y") or 0)
+        if not (20 <= x <= 160 and 80 <= y <= 280):
+            continue
+        lab = f"{n.get('text') or ''} {n.get('desc') or ''} {n.get('label') or ''}".lower()
+        nid = str(n.get("id") or "").lower()
+        if any(
+            t in lab or t in nid for t in ("close", "dismiss", "cancel", "×", "✕", "x")
+        ) or (n.get("clickable") and not lab.strip()):
+            if any(
+                t in lab
+                for t in (
+                    "continue",
+                    "lifetime",
+                    "month",
+                    "£",
+                    "$",
+                    "€",
+                    "love",
+                    "plan",
+                )
+            ):
+                continue
+            return x, y
+    return CLOSE_XY
 
 
 def screen_size_from_tree(
@@ -621,6 +674,38 @@ def plan_boo_fixed_run(
                 f"(messages {msgs}, likes {max_likes}) — nothing tapped",
                 dry_run_verified=True,
             )
+
+    # Daily-limit Boo Infinity sheet: tap X once (never CONTINUE / plans),
+    # then end as done so a workflow moves to the next app. Fallback only.
+    if not dry_run and (is_boo_infinity_paywall(ui_tree) or fr.get("_daily_limit")):
+        if is_boo_infinity_paywall(ui_tree) and not fr.get("_limit_x_tapped"):
+            fr["_limit_x_tapped"] = True
+            fr["_daily_limit"] = True
+            _drop(fr)
+            xy = _paywall_close_xy(ui_tree)
+            return _act(
+                "tap",
+                "boo_limit_close",
+                f"{NAME}: daily limit paywall — tap X top-left, never CONTINUE or plans",
+                x=int(xy[0]),
+                y=int(xy[1]),
+            )
+        fr.pop("_limit_x_tapped", None)
+        fr["_daily_limit"] = True
+        _drop(fr)
+        parts = (
+            [f"{NAME} {mode}: {likes}/{max_likes} likes"]
+            if max_likes
+            else [f"{NAME} {mode}"]
+        )
+        if msgs:
+            parts.append(f"sent {int(fr.get('msg_sent', sent()))}/{msgs}")
+        return _act(
+            "done",
+            "boo_daily_limit",
+            ", ".join(parts) + " — daily limit reached",
+            stopped_reason="daily_limit",
+        )
 
     # Message phase: direct messages from discovery deck via the DM control
     if phase == "message":

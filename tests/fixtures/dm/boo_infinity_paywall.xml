@@ -1,0 +1,18 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<!-- Boo daily-limit full-screen paywall (owner 28 Nov 2026): BOO INFINITY.
+     X close top-left. Never CONTINUE or any plan. -->
+<hierarchy windows="1" nodes="14" empty="false" mode="compact" packages="enterprises.dating.boo">
+  <w id="active" t="active" p="enterprises.dating.boo" f="1">
+    <n d="Close" c="1" xy="74,160" b="40,120,120,200"/>
+    <n t="BOO INFINITY" xy="540,380" b="120,320,960,440"/>
+    <n t="Over 12000 new connections were made on Boo this week" xy="540,520" b="80,480,1000,560"/>
+    <n t="Find your best match faster" xy="540,620" b="100,580,980,660"/>
+    <n t="Unlimited Loves" xy="540,720" b="200,680,880,760"/>
+    <n t="lifetime £150" c="1" xy="540,920" b="80,860,1000,980"/>
+    <n t="12 months £90" c="1" xy="540,1080" b="80,1020,1000,1140"/>
+    <n t="3 months £30" c="1" xy="540,1240" b="80,1180,1000,1300"/>
+    <n t="1 month" c="1" xy="540,1400" b="80,1340,1000,1460"/>
+    <n t="CONTINUE" c="1" xy="540,1680" b="120,1600,960,1760"/>
+    <n t="Cancel anytime. No hidden fees." xy="540,1880" b="100,1840,980,1920"/>
+  </w>
+</hierarchy>
