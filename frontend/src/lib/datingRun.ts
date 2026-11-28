@@ -148,6 +148,11 @@ export function datingAppGroup(pkg: string): DatingAppGroupId | null {
   return hit ? hit.id : null;
 }
 
+/** True when the Dating page marks this package as coming soon. */
+export function isComingSoonApp(pkg: string): boolean {
+  return datingAppGroup(pkg) === 'coming-soon';
+}
+
 /**
  * Legacy localStorage key from #94. Collapsible sections now always start
  * collapsed on every page load — never restore expanded from storage.

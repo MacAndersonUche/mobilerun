@@ -23,6 +23,7 @@ import {
   parseLikeCap,
   likeCapHint,
   DEFAULT_LIKES,
+  isComingSoonApp,
 } from '../lib/datingRun';
 import {
   DAY_LABELS,
@@ -291,6 +292,7 @@ export default function DatingSchedules(props: Props) {
   };
 
   const toggleItem = (pkg: string, target: DatingSchedule, setTarget: (s: DatingSchedule) => void) => {
+    if (isComingSoonApp(pkg)) return;
     const has = target.items.some((i) => i.app === pkg);
     setTarget({
       ...target,
@@ -317,7 +319,7 @@ export default function DatingSchedules(props: Props) {
         Dating apps. Pick one or several. Runs is how many times the app runs;
         per run is swipes or messages each time.
       </div>
-      {RUNNABLE_APPS.map((pkg) => {
+      {RUNNABLE_APPS.filter((pkg) => !isComingSoonApp(pkg)).map((pkg) => {
         const it = src.items.find((i) => i.app === pkg);
         return (
           <div key={pkg} className="flex flex-wrap items-center gap-2">
