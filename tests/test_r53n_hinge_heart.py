@@ -84,7 +84,7 @@ def test_empty_tree_is_not_sheet_open_when_vision_says_discover():
     st = _st(_vision_last={"tag": "hinge_sheet_open", "ok": False, "raw": "NO"})
     hist = [
         "Opened Hinge",
-        "Open Hinge Discover tab",
+        "tap(110,2195) — Open Hinge Discover tab (nav xy)",
         "Hinge Discover photo heart (937, 1356) to open like sheet — try 1/6",
     ]
     act = plan_hinge_fixed_first_contact(

@@ -4609,14 +4609,107 @@ def hinge_find_match_row(tree: str, contact: str) -> Optional[Tuple[int, int]]:
     return (best[1], best[2]) if best else None
 
 
-def hinge_open_discover_tab(planner: str = "hinge_heuristic") -> Dict[str, Any]:
-    xy = DM_APP_PROFILES["hinge"].get("deck_tab_xy") or (110, 2195)
+# Discover is the LEFTMOST of 5 bottom tabs (H logo). Matches is 4th.
+# Owner (28 Nov 2026): ~9% of width from left, bottom nav row.
+HINGE_DISCOVER_TAB_MAP_XY = (110, 2195)  # S21+ 1080x2400 verified
+HINGE_DISCOVER_TAB_X_FRAC = 0.09
+HINGE_DISCOVER_TAB_Y_FRAC = 0.915
+
+
+def _infer_screen_wh(
+    tree: str = "",
+    screen_w: int = 0,
+    screen_h: int = 0,
+) -> Tuple[int, int]:
+    """Portrait screen size for nav scaling. Defaults to S21+ 1080x2400."""
+    w, h = int(screen_w or 0), int(screen_h or 0)
+    if w >= 400 and h >= 700:
+        return w, h
+    blob = tree or ""
+    mw = re.search(r'\b(?:screenWidth|screen_w|width)="(\d+)"', blob, re.I)
+    mh = re.search(r'\b(?:screenHeight|screen_h|height)="(\d+)"', blob, re.I)
+    if mw and mh:
+        ww, hh = int(mw.group(1)), int(mh.group(1))
+        if ww >= 400 and hh >= 700:
+            return ww, hh
+    max_x = max_y = 0
+    for bm in re.finditer(r'\bb="(?:\[)?(\d+),(\d+)[\] ,]+(\d+),(\d+)', blob):
+        max_x = max(max_x, int(bm.group(1)), int(bm.group(3)))
+        max_y = max(max_y, int(bm.group(2)), int(bm.group(4)))
+    for bm in re.finditer(r'\bxy="(\d+),(\d+)"', blob):
+        max_x = max(max_x, int(bm.group(1)))
+        max_y = max(max_y, int(bm.group(2)))
+    if max_x >= 700 and max_y >= 1200:
+        return max(max_x, 1080), max(max_y, 2400)
+    return 1080, 2400
+
+
+def hinge_discover_tab_xy(
+    tree: str = "",
+    *,
+    screen_w: int = 0,
+    screen_h: int = 0,
+) -> Tuple[int, int, str]:
+    """Locate Discover (leftmost bottom nav). Returns (x, y, source).
+
+    Order: a11y Discover label → leftmost bottom-nav node (x < 28% width) →
+    verified S21+ map → resolution-scaled ~9%×91.5%. Never Matches (~70% x).
+    """
+    w, h = _infer_screen_wh(tree, screen_w, screen_h)
+    y_min = int(h * 0.85)
+    left_max = int(w * 0.28)  # Discover is leftmost of 5; Matches is ~70%
+    xy = _exact_label_center(tree or "", "Discover", y_min=y_min)
+    if xy and int(xy[0]) < left_max:
+        return int(xy[0]), int(xy[1]), "a11y"
+    xy2 = _tree_node_center(tree or "", "Discover")
+    if xy2 and int(xy2[1]) >= y_min and int(xy2[0]) < left_max:
+        return int(xy2[0]), int(xy2[1]), "a11y"
+    nodes = _hinge_nodes(tree) if (tree or "").strip() else []
+    bottom = [
+        n
+        for n in nodes
+        if int(n.get("y") or 0) >= y_min and int(n.get("x") or 0) < left_max
+    ]
+    for n in bottom:
+        lab = (
+            f"{n.get('text') or ''} {n.get('desc') or ''} " f"{n.get('label') or ''}"
+        ).lower()
+        if "discover" in lab:
+            return int(n["x"]), int(n["y"]), "a11y"
+    if bottom:
+        leftmost = min(bottom, key=lambda n: int(n.get("x") or 9999))
+        return int(leftmost["x"]), int(leftmost["y"]), "a11y_leftmost"
+    map_xy = DM_APP_PROFILES["hinge"].get("deck_tab_xy") or HINGE_DISCOVER_TAB_MAP_XY
+    if w == 1080 and h == 2400:
+        return int(map_xy[0]), int(map_xy[1]), "xy"
+    return (
+        max(40, int(w * HINGE_DISCOVER_TAB_X_FRAC)),
+        max(int(h * 0.88), int(h * HINGE_DISCOVER_TAB_Y_FRAC)),
+        "scaled",
+    )
+
+
+def hinge_open_discover_tab(
+    planner: str = "hinge_heuristic",
+    *,
+    tree: str = "",
+    screen_w: int = 0,
+    screen_h: int = 0,
+) -> Dict[str, Any]:
+    """Tap Discover — leftmost bottom nav (never Matches).
+
+    Keeps the verified S21+ map as the primary path when screen is 1080x2400;
+    a11y / resolution-scaled coords are fallbacks for other sizes or when the
+    tree exposes the tab.
+    """
+    x, y, src = hinge_discover_tab_xy(tree, screen_w=screen_w, screen_h=screen_h)
     return _fp(
         {
             "action": "tap",
-            "x": int(xy[0]),
-            "y": int(xy[1]),
-            "reason": f"Open Hinge Discover tab (nav xy) ({planner})",
+            "x": int(x),
+            "y": int(y),
+            "label": "Discover",
+            "reason": f"Open Hinge Discover tab (nav {src}) ({planner})",
             "planner": planner,
             "llm_provider": None,
         },

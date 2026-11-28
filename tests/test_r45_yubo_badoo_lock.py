@@ -319,7 +319,13 @@ from backend.hinge_fixed_first_contact import (
 )  # noqa: E402
 
 
-def _hinge(name, hist=("Open Hinge Discover tab",)):
+def _hinge(
+    name,
+    hist=(
+        "Opened Hinge",
+        "tap(110,2195) — Open Hinge Discover tab (nav xy)",
+    ),
+):
     t = (FIX / f"{name}.xml").read_text(encoding="utf-8")
     st = {"bulk_message_new": {"done": 1, "_opened_discover": True}}
     return plan_hinge_fixed_first_contact(
