@@ -275,6 +275,7 @@ def test_live_message_flow_type_send_wait_next_card_then_done():
 
     a = p(LIVE_DECK)
     assert a["fastpath_step"] == "boo_message_arrow" and _xy(a) == (964, 2025)
+    st["boo_run"]["opener"] = {"text": msg}
     a = p(LIVE_EMPTY)  # composer open, empty box
     assert a["action"] == "type" and a["text"] == msg
     a = p(LIVE_TYPED)  # text in the box: tap the SEND arrow
@@ -523,3 +524,46 @@ def test_message_counter_follows_each_confirmed_send():
     assert _counter_snapshot(st, None) == (0, 0)  # tapped, not yet confirmed
     p(LIVE_AFTER.replace("Sam", "Bb"))
     assert _counter_snapshot(st, None) == (1, 0)
+
+
+# ---- Open / splash: stay open, never Back-kill or facebook false-match ----
+
+
+def test_open_waits_for_splash_instead_of_reopening():
+    """After open_app, launcher trees wait — they must not re-issue open forever."""
+    launcher = (
+        '<hierarchy packages="com.sec.android.app.launcher">'
+        '<w id="active" p="com.sec.android.app.launcher" f="1">'
+        '<n t="Home" xy="540,1200"/></w></hierarchy>'
+    )
+    inst = "fixed boo message_likes messages 2 likes 10"
+    st = {}
+    a1 = plan_boo_fixed_run(inst, launcher, [], state=st)
+    assert a1["action"] == "open_app"
+    assert a1.get("package") == "enterprises.dating.boo"
+    a2 = plan_boo_fixed_run(inst, launcher, [], state=st)
+    assert a2["action"] == "wait"
+    assert a2["fastpath_step"] == "boo_open_wait"
+    assert st["boo_run"]["recover"] == 1  # did not burn another recover on wait
+
+
+def test_splash_with_boo_package_waits_not_back():
+    """Package present but deck unreadble → wait; Back would close Boo."""
+    splash = (
+        '<hierarchy packages="enterprises.dating.boo">'
+        '<w id="active" p="enterprises.dating.boo" f="1">'
+        '<n t="Boo" xy="540,1200"/></w></hierarchy>'
+    )
+    inst = "fixed boo message_likes messages 2 likes 10"
+    st = {"boo_run": {"phase": "message", "likes": 0}}
+    a = plan_boo_fixed_run(inst, splash, [], state=st)
+    assert a["action"] == "wait"
+    assert a["fastpath_step"] == "boo_splash_wait"
+    assert a.get("button") != "back"
+
+
+def test_boo_not_already_open_on_facebook_fg():
+    from backend.cloud_agent import _fg_matches_open_target
+
+    assert not _fg_matches_open_target("Boo", "com.facebook.katana")
+    assert _fg_matches_open_target("Boo", "enterprises.dating.boo")

@@ -37,7 +37,7 @@ _PRICE_RE = re.compile(
 _PAID_WORDS = re.compile(
     r"premium|\bgold\b|platinum|\bplus\b|boost|super ?like|superswipe|super swipe|coins?\b"
     r"|credits?\b|\bvip\b|spotlight|\broses?\b|\bblast\b|upgrade|subscri|\btrial\b|unlock"
-    r"|infinity|yubucks|hingex|\bcrush\b",
+    r"|infinity|yubucks|hingex|\bcrush\b|unlock features|major crush",
     re.I,
 )
 _PAID_CTA = re.compile(
@@ -87,6 +87,27 @@ def is_paid_popup(tree: str) -> bool:
     return cta and len(clickable) <= 6
 
 
+def _top_left_close(nodes: list) -> Optional[Tuple[int, int, str]]:
+    """Unlabelled X / close in the top-left (Hily 'Unlock features' paywall)."""
+    cands = []
+    for n in nodes:
+        if not n.get("clickable") or n.get("editable"):
+            continue
+        lab = _label(n).lower().strip(" .")
+        nid = str(n.get("id") or "").lower()
+        if _NEVER.search(lab):
+            continue
+        x, y = int(n["x"]), int(n["y"])
+        if x > 200 or y > 280:
+            continue
+        if lab in ("x", "✕", "×", "close", "") or "close" in nid or "dismiss" in nid:
+            cands.append((x + y, x, y, lab or nid or "x"))
+    if not cands:
+        return None
+    cands.sort()
+    return (cands[0][1], cands[0][2], cands[0][3])
+
+
 def paid_close_target(tree: str) -> Optional[Tuple[int, int, str]]:
     nodes = [n for n in _parse_compact_nodes(tree or "") if n.get("x") is not None]
     for group in _CLOSE_ORDER:
@@ -100,6 +121,13 @@ def paid_close_target(tree: str) -> Optional[Tuple[int, int, str]]:
                 if _NEVER.search(lab) and lab != "send like anyway":
                     continue
                 return (int(n["x"]), int(n["y"]), lab or nid)
+    # Hily message-limit paywall: envelope + 'Unlock features' + Major Crush
+    # prices, small X at top left with no accessible label.
+    blob = " ".join(_label(n) for n in nodes).lower()
+    if "unlock features" in blob or ("major crush" in blob and _PRICE_RE.search(blob)):
+        tl = _top_left_close(nodes)
+        if tl:
+            return tl
     return None
 
 

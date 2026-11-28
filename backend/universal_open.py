@@ -47,7 +47,8 @@ _APP_ALIASES: Dict[str, Tuple[str, ...]] = {
     "Hinge": ("hinge", "co.hinge.app"),
     "Badoo": ("badoo", "com.badoo.mobile"),
     "Tinder": ("tinder", "com.tinder"),
-    # r50 (no bare "boo": it is inside "facebook")
+    # Bare "boo" is a substring of "facebook" — keep spaced / package keys only
+    # for blob matching; open_app("Boo") still resolves via DM_APP_PROFILES.
     "Boo": (" boo ", "enterprises.dating.boo", "boo dating"),
     "Breeze": ("breeze", "social.breeze.breeze_app"),
     "Pure": (" pure ", "com.getpure.pure"),

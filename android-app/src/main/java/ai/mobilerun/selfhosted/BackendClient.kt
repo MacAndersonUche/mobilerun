@@ -1648,11 +1648,12 @@ class BackendClient(private val context: Context) {
                         lastOpenedPackage = launched
                         lastOpenedAtMs = System.currentTimeMillis()
                         a11yService?.setPreferredPackageHint(launched)
-                        // Longer settle for Compose/FLAG_SECURE (Taimi/Hinge) —
+                        // Longer settle for Compose/FLAG_SECURE (Taimi/Hinge/Boo) —
                         // rootInActiveWindow lags behind the real FG window.
                         val slowFg = launched.contains("takimi", ignoreCase = true) ||
                             launched.contains("hinge", ignoreCase = true) ||
-                            launched.contains("tinder", ignoreCase = true)
+                            launched.contains("tinder", ignoreCase = true) ||
+                            launched.contains("enterprises.dating.boo", ignoreCase = true)
                         val settle = if (slowFg) {
                             900L + kotlin.random.Random.nextLong(0, 400)
                         } else {
@@ -2471,6 +2472,7 @@ class BackendClient(private val context: Context) {
             "tagged" to "com.taggedapp",
             "taimi" to "com.takimi.android",
             "takimi" to "com.takimi.android",
+            "boo" to "enterprises.dating.boo",
             "phone" to "com.samsung.android.dialer",
             "messages" to "com.google.android.apps.messaging",
             "photos" to "com.google.android.apps.photos",

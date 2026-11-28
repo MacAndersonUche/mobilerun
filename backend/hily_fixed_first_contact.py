@@ -129,8 +129,81 @@ def _is_paywall(tree: str) -> bool:
         "out of messages",
         "subscribe",
         "unlock message",
+        "unlock features",
+        "with no subscription or commitment",
     )
-    return any(n in blob for n in needles)
+    if any(n in blob for n in needles):
+        return True
+    # Full-screen message-limit paywall: Major Crush price packs, no compose box.
+    if "major crush" in blob and any(
+        p in blob for p in ("£", "$", "€", "big bundle", "top 20")
+    ):
+        if not any(
+            "textinput" in str(n.get("id") or "").lower() or n.get("editable")
+            for n in _parse_compact_nodes(tree)
+        ):
+            return True
+    return False
+
+
+def _is_message_limit_paywall(tree: str) -> bool:
+    """Hily full-screen 'Unlock features' / Major Crush packs (message limit)."""
+    blob = _blob(tree)
+    if "unlock features" in blob:
+        return True
+    if "major crush" in blob and any(
+        p in blob for p in ("£", "$", "€", "big bundle", "top 20")
+    ):
+        return not any(
+            "textinput" in str(n.get("id") or "").lower() or n.get("editable")
+            for n in _parse_compact_nodes(tree)
+        )
+    return False
+
+
+def _paywall_close_x(tree: str) -> Tuple[int, int]:
+    """Top-left X on the Unlock features paywall; never a paid option."""
+    nodes = [n for n in _parse_compact_nodes(tree or "") if n.get("x") is not None]
+    cands = []
+    for n in nodes:
+        if not n.get("clickable") or n.get("editable"):
+            continue
+        lab = (
+            str(n.get("text") or n.get("label") or n.get("desc") or "").strip().lower()
+        )
+        nid = str(n.get("id") or "").lower()
+        x, y = int(n["x"]), int(n["y"])
+        if x > 200 or y > 280:
+            continue
+        if any(
+            w in lab
+            for w in (
+                "crush",
+                "bundle",
+                "£",
+                "$",
+                "buy",
+                "continue",
+                "unlock",
+                "subscribe",
+            )
+        ):
+            continue
+        if lab in ("x", "✕", "×", "close", "") or "close" in nid or "dismiss" in nid:
+            cands.append((x + y, x, y))
+    if cands:
+        cands.sort()
+        return (cands[0][1], cands[0][2])
+    close = (
+        _tree_id_center(
+            tree,
+            "closeButton",
+            "id/closeButton",
+            "com.hily.app:id/closeButton",
+        )
+        or CLOSE_XY
+    )
+    return (int(close[0]), int(close[1]))
 
 
 def _on_likes_tab(tree: str) -> bool:
@@ -237,6 +310,32 @@ def plan_hily_fixed_first_contact(
 
     pending = str(bulk.get("awaiting_sent") or "")
     if pending:
+        # Message-limit paywall can cover the composer after Send — treat as
+        # limit reached (never fail the whole run; outer runner switches to likes).
+        if _is_message_limit_paywall(ui_tree) or (
+            _is_paywall(ui_tree) and not hily_on_mbm(ui_tree)
+        ):
+            bulk["awaiting_sent"] = ""
+            bulk["send_retry"] = 0
+            bulk["typed"] = False
+            _clear_stuck_text(bulk)
+            st["bulk_message_new"] = bulk
+            cx, cy = _paywall_close_x(ui_tree)
+            return _fp(
+                {
+                    "action": "tap",
+                    "x": cx,
+                    "y": cy,
+                    "reason": (
+                        f"Hily message limit paywall — close X, never pay "
+                        f"({planner})"
+                    ),
+                    "planner": planner,
+                    "llm_provider": None,
+                    "stopped_reason": "message_limit",
+                },
+                "hily_fixed_fc_limit_close",
+            )
         box = ""
         for n in _parse_compact_nodes(ui_tree):
             if "textinput" in str(n.get("id") or "").lower() or n.get("editable"):
@@ -260,14 +359,27 @@ def plan_hily_fixed_first_contact(
                     },
                     "hily_fixed_fc_send_retry",
                 )
+            # Unsent after retry → message limit / soft block. Clear the box
+            # and signal the runner to switch to likes (not a hard fail).
+            bulk["awaiting_sent"] = ""
+            bulk["typed"] = False
+            _clear_stuck_text(bulk)
+            st["bulk_message_new"] = bulk
             return _fp(
                 {
-                    "action": "fail",
-                    "reason": f"Hily message did not send ('{pending}' still in the box) — stop ({planner})",
+                    "action": "type",
+                    "text": "",
+                    "clear": True,
+                    "_clear_only": True,
+                    "reason": (
+                        f"Hily message did not send ('{pending}' still in the "
+                        f"box) — clear and switch to likes ({planner})"
+                    ),
                     "planner": planner,
                     "llm_provider": None,
+                    "stopped_reason": "message_limit",
                 },
-                "hily_fixed_fc_not_sent",
+                "hily_fixed_fc_limit_clear",
             )
         done += 1
         bulk["done"] = done
@@ -305,6 +417,27 @@ def plan_hily_fixed_first_contact(
                 "llm_provider": None,
             },
             "hily_fixed_fc_sheet_back",
+        )
+
+    if _is_message_limit_paywall(ui_tree):
+        bulk["awaiting_sent"] = ""
+        bulk["typed"] = False
+        _clear_stuck_text(bulk)
+        st["bulk_message_new"] = bulk
+        cx, cy = _paywall_close_x(ui_tree)
+        return _fp(
+            {
+                "action": "tap",
+                "x": cx,
+                "y": cy,
+                "reason": (
+                    f"Hily Unlock features paywall — close X, never pay " f"({planner})"
+                ),
+                "planner": planner,
+                "llm_provider": None,
+                "stopped_reason": "message_limit",
+            },
+            "hily_fixed_fc_limit_close",
         )
 
     if _is_paywall(ui_tree):

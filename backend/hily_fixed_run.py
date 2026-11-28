@@ -51,7 +51,12 @@ try:
         hily_on_profile_sheet,
         hily_on_top_picks_grid,
     )
-    from hily_fixed_first_contact import _is_paywall, plan_hily_fixed_first_contact
+    from hily_fixed_first_contact import (
+        _is_message_limit_paywall,
+        _is_paywall,
+        _paywall_close_x,
+        plan_hily_fixed_first_contact,
+    )
 except ImportError:  # pragma: no cover
     from backend.dm_heuristics import (  # type: ignore
         _fp,
@@ -67,7 +72,9 @@ except ImportError:  # pragma: no cover
         hily_on_top_picks_grid,
     )
     from backend.hily_fixed_first_contact import (  # type: ignore
+        _is_message_limit_paywall,
         _is_paywall,
+        _paywall_close_x,
         plan_hily_fixed_first_contact,
     )
 
@@ -247,18 +254,69 @@ def plan_hily_fixed_run(
         )
 
     def _finish_reason() -> str:
+        tl = (
+            int(hr["limit_likes"]) if hr.get("limit_likes") is not None else extra_likes
+        )
         bits = [f"Hily {mode} finished"]
-        if msgs:
+        if hr.get("msg_end") and "message limit" in str(hr.get("msg_end")):
+            bits = ["Hily message limit reached, switched to likes"]
+            bits.append(f"sent {int(hr.get('sent') or 0)}/{msgs}")
+        elif msgs:
             bits.append(hr.get("msg_end") or f"sent {int(hr.get('sent') or 0)}/{msgs}")
-        bits.append(f"{likes}/{extra_likes} Finder likes")
+        bits.append(f"{likes}/{tl} Finder likes")
         if hr.get("match_msgs"):
             bits.append(f"{hr.get('match_msgs')} match messages")
         return ": ".join(bits[:1]) + (
             (" - " + ", ".join(bits[1:])) if len(bits) > 1 else ""
         )
 
+    def _switch_to_likes_after_limit(sent_n: int, note: str) -> Dict[str, Any]:
+        """Message limit / unsent → likes-only with remaining run count as likes."""
+        remaining = max(0, int(max_likes) - int(sent_n))
+        hr["sent"] = int(sent_n)
+        hr["msg_end"] = note
+        hr["limit_likes"] = remaining
+        hr["recover"] = 0
+        if remaining <= 0 or likes >= remaining:
+            hr["phase"] = "finished"
+            return _act(
+                "done",
+                "hily_run_done",
+                f"Hily message limit reached, switched to likes — "
+                f"sent {sent_n}/{msgs}, {likes}/{remaining} Finder likes",
+                False,
+            )
+        hr["phase"] = "likes"
+        return plan_hily_fixed_run(
+            instruction,
+            ui_tree,
+            history,
+            state=st,
+            dry_run=dry_run,
+            message=message,
+        )
+
     # Message phase: delegate to the verified Likes-sent → envelope planner
     if phase == "message":
+        # Fallback: Unlock features paywall visible before first-contact runs
+        if _is_message_limit_paywall(ui_tree) and not hr.get("_limit_x_tapped"):
+            hr["_limit_x_tapped"] = True
+            cx, cy = _paywall_close_x(ui_tree)
+            return _act(
+                "tap",
+                "hily_run_limit_close",
+                "Hily message limit paywall — close X, never pay",
+                False,
+                x=cx,
+                y=cy,
+            )
+        if hr.get("_limit_x_tapped") or (
+            (hr.get("fc") or {}).get("bulk_message_new") or {}
+        ).get("_limit_noted"):
+            sent_n = int(hr.get("sent") or 0)
+            return _switch_to_likes_after_limit(
+                sent_n, "message limit reached, switched to likes"
+            )
         fc_state = hr.setdefault("fc", {})
         bulk = fc_state.setdefault("bulk_message_new", {"done": 0, "typed": False})
         bulk["_via_discover"] = False  # never Discover (Mac: Likes sent only)
@@ -289,7 +347,17 @@ def plan_hily_fixed_run(
         stopped = (a or {}).get("stopped_reason") in (
             "allowance_exhausted",
             "paywall_done",
+            "message_limit",
         )
+        # Message limit: close X / clear unsent, then likes-only (not fail).
+        if (a or {}).get("stopped_reason") == "message_limit":
+            bulk["_limit_noted"] = True
+            st["hily_run"] = hr
+            if a and a.get("action") in ("tap", "type", "press_button"):
+                return _mark(a)
+            return _switch_to_likes_after_limit(
+                sent, "message limit reached, switched to likes"
+            )
         if (
             a is None
             or (a.get("action") == "done")
@@ -319,7 +387,11 @@ def plan_hily_fixed_run(
         return _act("done", "hily_run_done", _finish_reason(), False)
 
     # Finder like phase: target is likes_to_do (0 when max_likes == messages).
-    target_likes = extra_likes
+    # After a message-limit fallback, use remaining run count as likes.
+    if hr.get("limit_likes") is not None:
+        target_likes = int(hr.get("limit_likes") or 0)
+    else:
+        target_likes = extra_likes
     if target_likes <= 0 or likes >= target_likes:
         hr["phase"] = "finished"
         return _act("done", "hily_run_done", _finish_reason(), False)
@@ -338,6 +410,17 @@ def plan_hily_fixed_run(
     if hily_on_photo_viewer(ui_tree):
         _drop_unverified_like(hr)
         return _mark(hily_back_from_photo_viewer(planner=PLANNER))
+    if _is_message_limit_paywall(ui_tree):
+        _drop_unverified_like(hr)
+        cx, cy = _paywall_close_x(ui_tree)
+        return _act(
+            "tap",
+            "hily_run_limit_close",
+            "Hily message limit paywall — close X, never pay",
+            False,
+            x=cx,
+            y=cy,
+        )
     if _is_paywall(ui_tree) or (
         hily_on_profile_sheet(ui_tree) and not hily_on_mbm(ui_tree)
     ):
