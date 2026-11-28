@@ -93,22 +93,25 @@ async function mockApis(
   page: import('@playwright/test').Page,
   opts?: { devicesFail?: boolean; workflows?: unknown[] }
 ) {
-  const workflows = opts?.workflows || [
-    {
-      id: 'wf_demo1',
-      name: 'Evening Bumble',
-      enabled: true,
-      run_mode: 'schedule',
-      items: [{ app: 'com.bumble.app', runs: 1, count: 20 }],
-      time: '20:00',
-      days: [],
-      dry_run: false,
-      device_id: 'android_x',
-      next_run_label: 'Sat 28 Nov 20:00 London',
-      steps_label: 'Bumble',
-      live: { status: 'idle', step_index: 0, step_total: 1, apps: [] },
-    },
-  ];
+  const workflows: Record<string, unknown>[] = (
+    opts?.workflows || [
+      {
+        id: 'wf_demo1',
+        name: 'Evening Bumble',
+        enabled: true,
+        run_mode: 'schedule',
+        items: [{ app: 'com.bumble.app', runs: 1, count: 20 }],
+        time: '20:00',
+        days: [],
+        dry_run: false,
+        device_id: 'android_x',
+        next_run_label: 'Sat 28 Nov 20:00 London',
+        steps_label: 'Bumble',
+        live: { status: 'idle', step_index: 0, step_total: 1, apps: [] },
+      },
+    ]
+  ).map((w) => ({ ...(w as Record<string, unknown>) }));
+  let createSeq = 0;
 
   await page.route('**/api/**', async (route) => {
     const url = route.request().url();
@@ -127,15 +130,54 @@ async function mockApis(
         return;
       }
       if (method === 'POST' && /\/run\/?$/.test(url)) {
+        const idMatch = url.match(/\/(workflows|schedules)\/([^/]+)\/run/);
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
           body: JSON.stringify({
-            status: 'queued: waiting for active run to finish (task_41d68f2ef4c4d808)',
-            result: 'queued: waiting for active run to finish (task_41d68f2ef4c4d808)',
-            pending: true,
-            active_job_id: 'task_41d68f2ef4c4d808',
-            id: 'wf_demo1',
+            status: 'queued',
+            result: 'queued',
+            pending: false,
+            job_id: 'task_newrun',
+            id: idMatch?.[2] || workflows[0]?.id,
+          }),
+        });
+        return;
+      }
+      if (method === 'POST' && /\/(workflows|schedules)\/?$/.test(url)) {
+        createSeq += 1;
+        let body: Record<string, unknown> = {};
+        try {
+          body = route.request().postDataJSON() as Record<string, unknown>;
+        } catch {
+          body = {};
+        }
+        const created = {
+          id: `wf_created_${createSeq}`,
+          name: body.name || `Workflow ${createSeq}`,
+          enabled: body.enabled !== false,
+          run_mode: body.run_mode || 'schedule',
+          items: body.items || [],
+          time: body.time || '20:00',
+          days: body.days || [],
+          run_at: body.run_at || null,
+          dry_run: false,
+          device_id: body.device_id || 'android_x',
+          next_run_label:
+            body.run_mode === 'manual' || body.run_mode === 'once'
+              ? null
+              : 'Tomorrow 20:00 London',
+          steps_label: 'Saved',
+          live: { status: 'idle', step_index: 0, step_total: 1, apps: [] },
+        };
+        workflows.push(created);
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            status: 'ok',
+            workflow: created,
+            schedule: created,
           }),
         });
         return;
@@ -233,16 +275,111 @@ test.describe('Workflows', () => {
     await page.getByTestId('workflow-name').fill('Morning likes');
     await shot(page, '02-save-flow');
 
+    await expect(page.getByTestId('workflow-save')).toBeEnabled();
+    await expect(page.getByTestId('workflow-save-hint')).toContainText(
+      'Optional: pick Run or Schedule'
+    );
+    await expect(page.getByTestId('workflow-choice-selected')).toContainText(
+      'save only'
+    );
+
     await page.getByTestId('workflow-choice-run').click();
+    await expect(page.getByTestId('workflow-choice-run')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await expect(page.getByTestId('workflow-choice-selected')).toContainText(
+      'Selected: Run once'
+    );
     await expect(page.getByTestId('workflow-run-options')).toBeVisible();
     await expect(page.getByTestId('workflow-run-now')).toBeVisible();
     await expect(page.getByTestId('workflow-run-later')).toBeVisible();
     await shot(page, '03-run-choice');
 
     await page.getByTestId('workflow-choice-schedule').click();
+    await expect(page.getByTestId('workflow-choice-schedule')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await expect(page.getByTestId('workflow-choice-selected')).toContainText(
+      'Selected: Schedule'
+    );
     await expect(page.getByTestId('workflow-schedule-options')).toBeVisible();
     await expect(page.getByTestId('workflow-time')).toBeVisible();
     await shot(page, '04-schedule-choice');
+  });
+
+  test('can save a second workflow with neither Run nor Schedule', async ({
+    page,
+  }) => {
+    let runPosted = false;
+    await auth(page);
+    await mockApis(page, {
+      workflows: [
+        {
+          id: 'wf_free',
+          name: 'Free Apps',
+          enabled: true,
+          run_mode: 'schedule',
+          items: [
+            { app: 'com.facebook.katana', runs: 1, count: 5 },
+            { app: 'co.yellw.yellowapp', runs: 1, count: 5 },
+          ],
+          time: '20:00',
+          days: [],
+          dry_run: false,
+          device_id: 'android_x',
+          next_run_label: 'Tonight 20:00 London',
+          steps_label: 'Facebook then Yubo',
+          live: { status: 'idle', step_index: 0, step_total: 2, apps: [] },
+        },
+      ],
+    });
+    await page.route('**/api/dating/workflows/**/run', async (route) => {
+      runPosted = true;
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ detail: 'should not run' }),
+      });
+    });
+
+    await page.goto('/workflows');
+    await expect(page.getByTestId('workflows-page')).toBeVisible({
+      timeout: 15000,
+    });
+    await expect(page.getByText('Free Apps')).toBeVisible();
+    await expect(page.getByTestId('workflow-picker')).toBeVisible();
+
+    await page.getByTestId('workflow-app-com.bumble.app').check();
+    await page.getByTestId('workflow-app-com.badoo.mobile').check();
+    await page.getByTestId('workflow-save-as').click();
+    await expect(page.getByTestId('workflow-save-flow')).toBeVisible();
+    await page.getByTestId('workflow-name').fill('Best Apps');
+    await expect(page.getByTestId('workflow-save')).toBeEnabled();
+    await expect(page.getByTestId('workflow-choice-run')).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    );
+    await expect(page.getByTestId('workflow-choice-schedule')).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    );
+    await expect(page.getByTestId('workflow-choice-selected')).toContainText(
+      'save only'
+    );
+    await page.getByTestId('workflow-save').click();
+
+    await expect(page.getByTestId('workflow-save-flow')).toHaveCount(0);
+    await expect(page.getByTestId('workflow-error')).toHaveCount(0);
+    await expect(page.getByText('Free Apps')).toBeVisible();
+    await expect(page.getByText('Best Apps')).toBeVisible();
+    await expect(page.getByTestId('workflow-row-wf_created_1')).toContainText(
+      'Next: not scheduled'
+    );
+    expect(runPosted).toBe(false);
+    await expect(page.getByTestId('workflow-picker')).toBeVisible();
+    await shot(page, '09-second-save');
   });
 
   test('live running card shows current app and progress', async ({ page }) => {
@@ -257,9 +394,83 @@ test.describe('Workflows', () => {
     await expect(live).toContainText('Running');
     await expect(live).toContainText('Yubo');
     await expect(live).toContainText('step 2 of 4');
-    await expect(live).toContainText('messages sent');
-    await expect(page.getByTestId('workflow-apps-wf_free')).toContainText('Yubo: running');
+    const apps = page.getByTestId('workflow-apps-wf_free');
+    await expect(apps).toContainText('Facebook 5/5 done');
+    await expect(apps).toContainText('Yubo running 3/5');
+    await expect(apps).toContainText('Badoo waiting');
+    await expect(apps).not.toContainText('p50');
+    await expect(apps).not.toContainText('daily cap');
     await shot(page, '06-live-running');
+  });
+
+  test('completed card shows short per-app lines without noise', async ({ page }) => {
+    const messyFb =
+      'Facebook Dating first-contact finished 10/10 (daily cap 50) (facebook_dating_fixed_first_contact_no_llm_handoff) · p50=2286ms p95=3219ms';
+    const messyYubo =
+      'Yubo first-contact finished 5/5 (daily cap 50) (yubo_fixed_first_contact_no_llm_handoff) · p50=900ms p95=1100ms';
+    await auth(page);
+    await mockApis(page, {
+      workflows: [
+        freeAppsWorkflow({
+          session_id: 'task_done1',
+          status: 'completed',
+          current_app: null,
+          current_app_label: null,
+          step_index: 4,
+          step_total: 4,
+          progress: { swipes: 0, messages_sent: 20, failed: 0 },
+          apps: [
+            {
+              app: 'com.facebook.katana',
+              label: 'Facebook',
+              status: 'completed',
+              reason: messyFb,
+              progress: { swipes: 0, messages_sent: 10, failed: 0 },
+            },
+            {
+              app: 'co.yellw.yellowapp',
+              label: 'Yubo',
+              status: 'completed',
+              reason: messyYubo,
+              progress: { swipes: 0, messages_sent: 5, failed: 0 },
+            },
+            {
+              app: 'com.badoo.mobile',
+              label: 'Badoo',
+              status: 'failed',
+              reason: 'phone offline mid run',
+              progress: { swipes: 0, messages_sent: 0, failed: 0 },
+            },
+            {
+              app: 'com.taggedapp',
+              label: 'Tagged',
+              status: 'completed',
+              reason: 'sent 5',
+              progress: { swipes: 0, messages_sent: 5, failed: 0 },
+            },
+          ],
+          job_id: null,
+          pending_run: false,
+        }),
+      ],
+    });
+
+    await page.goto('/workflows');
+    await expect(page.getByTestId('workflows-page')).toBeVisible({ timeout: 15000 });
+    const live = page.getByTestId('workflow-live-wf_free');
+    await expect(live).toBeVisible();
+    await expect(live).toContainText('Completed');
+    const apps = page.getByTestId('workflow-apps-wf_free');
+    await expect(apps).toContainText('Facebook 10/10 done');
+    await expect(apps).toContainText('Yubo 5/5 done');
+    await expect(apps).toContainText('Badoo failed');
+    await expect(apps).toContainText('Tagged 5/5 done');
+    await expect(live).not.toContainText('p50');
+    await expect(live).not.toContainText('p95');
+    await expect(live).not.toContainText('daily cap');
+    await expect(live).not.toContainText('no_llm_handoff');
+    await expect(live).not.toContainText('facebook_dating_fixed');
+    await shot(page, '08-completed-clean');
   });
 
   test('saved list stays visible when devices fetch fails', async ({ page }) => {

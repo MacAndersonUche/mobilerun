@@ -3,8 +3,12 @@
  */
 import assert from 'node:assert/strict';
 import {
+  extractCountRatio,
+  formatAppStatusLine,
+  formatWorkflowStatus,
   isWorkflowRunning,
   progressLine,
+  stripJobResultNoise,
   workflowLiveLabel,
   workflowsFromPayload,
 } from './workflowLive.ts';
@@ -13,6 +17,97 @@ assert.equal(isWorkflowRunning({ status: 'running' }), true);
 assert.equal(isWorkflowRunning({ status: 'completed' }), false);
 assert.equal(isWorkflowRunning(null), false);
 
+const messy =
+  'Facebook Dating first-contact finished 10/10 (daily cap 50) (facebook_dating_fixed_first_contact_no_llm_handoff) · p50=2286ms p95=3219ms';
+
+assert.equal(
+  stripJobResultNoise(messy),
+  'Facebook Dating first-contact finished 10/10'
+);
+assert.equal(extractCountRatio(messy), '10/10');
+assert.equal(
+  stripJobResultNoise('done · p50=100ms p95=200ms'),
+  'done'
+);
+assert.equal(
+  stripJobResultNoise('ok (daily cap 50) (yubo_fixed_first_contact_no_llm_handoff)'),
+  'ok'
+);
+
+assert.equal(
+  formatAppStatusLine({
+    label: 'Facebook',
+    status: 'completed',
+    reason: messy,
+  }),
+  'Facebook 10/10 done'
+);
+assert.equal(
+  formatAppStatusLine(
+    {
+      label: 'Yubo',
+      status: 'running',
+      progress: { messages_sent: 4 },
+    },
+    { target: 10 }
+  ),
+  'Yubo running 4/10'
+);
+assert.equal(
+  formatAppStatusLine({ label: 'Badoo', status: 'failed', reason: 'phone offline' }),
+  'Badoo failed'
+);
+assert.equal(
+  formatAppStatusLine(
+    { label: 'Facebook', status: 'completed', reason: 'sent 5' },
+    { target: 5 }
+  ),
+  'Facebook 5/5 done'
+);
+
+const completedView = formatWorkflowStatus(
+  {
+    status: 'completed',
+    apps: [
+      {
+        app: 'com.facebook.katana',
+        label: 'Facebook',
+        status: 'completed',
+        reason: messy,
+      },
+      {
+        app: 'co.yellw.yellowapp',
+        label: 'Yubo',
+        status: 'completed',
+        reason:
+          'Yubo first-contact finished 5/5 (daily cap 50) (yubo_fixed_first_contact_no_llm_handoff) · p50=900ms p95=1100ms',
+      },
+      {
+        app: 'com.badoo.mobile',
+        label: 'Badoo',
+        status: 'failed',
+        reason: 'phone offline mid run',
+      },
+    ],
+  },
+  null,
+  {
+    'com.facebook.katana': 10,
+    'co.yellw.yellowapp': 5,
+    'com.badoo.mobile': 5,
+  }
+);
+assert.equal(completedView.overall, 'Completed');
+assert.deepEqual(completedView.lines, [
+  'Facebook 10/10 done',
+  'Yubo 5/5 done',
+  'Badoo failed',
+]);
+assert.ok(!completedView.lines.join(' ').includes('p50'));
+assert.ok(!completedView.lines.join(' ').includes('daily cap'));
+assert.ok(!completedView.lines.join(' ').includes('no_llm_handoff'));
+assert.ok(!/—|--|–/.test(completedView.overall + completedView.lines.join('')));
+
 assert.equal(
   workflowLiveLabel({
     status: 'running',
@@ -20,13 +115,22 @@ assert.equal(
     step_index: 2,
     step_total: 4,
     progress: { swipes: 0, messages_sent: 3, failed: 0 },
-  }),
-  'Running · Yubo (step 2 of 4) · 3 messages sent'
+    apps: [
+      { label: 'Facebook', status: 'completed', reason: 'sent 5', app: 'com.facebook.katana' },
+      {
+        label: 'Yubo',
+        status: 'running',
+        progress: { messages_sent: 3 },
+        app: 'co.yellw.yellowapp',
+      },
+    ],
+  }, null, { 'com.facebook.katana': 5, 'co.yellw.yellowapp': 5 }),
+  'Running: Yubo (step 2 of 4): Facebook 5/5 done; Yubo running 3/5'
 );
 
 assert.equal(
   workflowLiveLabel({ pending_run: true, status: 'idle' }),
-  'Queued · waiting for the active run to finish'
+  'Queued: waiting for the active run to finish'
 );
 
 assert.equal(
@@ -37,7 +141,7 @@ assert.equal(
       { label: 'Yubo', status: 'completed' },
     ],
   }),
-  'Completed · Facebook completed: done; Yubo completed'
+  'Completed: Facebook done; Yubo done'
 );
 
 assert.equal(progressLine({ swipes: 5, messages_sent: 2, failed: 1 }), '5 swipes, 2 messages sent, 1 failed');

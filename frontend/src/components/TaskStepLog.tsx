@@ -6,6 +6,7 @@ import {
   stepStatusLabel,
   type RawStep,
 } from '../lib/formatStep';
+import { stripJobResultNoise } from '../lib/workflowLive';
 
 export type { RawStep };
 
@@ -182,7 +183,7 @@ export default function TaskStepLog({
           data-testid="task-step-result"
         >
           <span className="text-mute">{error ? 'Error: ' : 'Result: '}</span>
-          {error || result}
+          {stripJobResultNoise(error || result) || error || result}
         </div>
       )}
     </div>

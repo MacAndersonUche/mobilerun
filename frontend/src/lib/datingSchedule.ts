@@ -20,7 +20,7 @@ export type ScheduleItem = {
   likes?: number; // r46: Hily max likes for the item's mode
 };
 
-export type WorkflowRunMode = 'schedule' | 'once';
+export type WorkflowRunMode = 'schedule' | 'once' | 'manual';
 
 export type DatingSchedule = {
   id?: string;
@@ -91,7 +91,12 @@ export function scheduleBody(s: DatingSchedule) {
         ? { likes: Math.max(1, Math.min(LIKES_MAX, Math.floor(Number(i.likes) || DEFAULT_LIKES))) }
         : {}),
     }));
-  const runMode: WorkflowRunMode = s.run_mode === 'once' ? 'once' : 'schedule';
+  const runMode: WorkflowRunMode =
+    s.run_mode === 'once'
+      ? 'once'
+      : s.run_mode === 'manual'
+        ? 'manual'
+        : 'schedule';
   const body: Record<string, unknown> = {
     name: s.name || undefined,
     enabled: s.enabled,
@@ -101,7 +106,10 @@ export function scheduleBody(s: DatingSchedule) {
     dry_run: false,
     device_id: s.device_id || undefined,
   };
-  if (runMode === 'once') {
+  if (runMode === 'manual') {
+    body.time = s.time?.trim() || '20:00';
+    body.days = [];
+  } else if (runMode === 'once') {
     body.run_at = s.run_at ? normalizeRunAt(s.run_at) : undefined;
     body.time = s.time?.trim() || undefined;
     body.days = [];
@@ -121,12 +129,21 @@ export function scheduleSummary(s: DatingSchedule, name: (pkg: string) => string
       `${name(i.app)}${i.mode ? ` ${i.mode}` : ''} ${i.runs > 1 ? `×${i.runs} ` : ''}(${i.count}/run${i.likes ? `, ${i.likes} likes` : ''})`
   );
   const when =
-    s.run_mode === 'once'
-      ? s.run_at
-        ? `Once ${normalizeRunAt(s.run_at)}`
-        : 'Once'
-      : `${s.time} ${daysLabel(s.days)}`;
+    s.run_mode === 'manual'
+      ? 'not scheduled'
+      : s.run_mode === 'once'
+        ? s.run_at
+          ? `Once ${normalizeRunAt(s.run_at)}`
+          : 'Once'
+        : `${s.time} ${daysLabel(s.days)}`;
   return `${parts.join(' → ')} · ${when}${s.dry_run ? ' · dry run' : ''}`;
+}
+
+/** Next line under a workflow card (no dashes). */
+export function workflowNextLabel(s: DatingSchedule): string {
+  if (s.run_mode === 'manual') return 'not scheduled';
+  if (!s.enabled) return 'paused';
+  return s.next_run_label || 'none';
 }
 
 export function workflowStepsLabel(

@@ -4,6 +4,7 @@ import { getBackendUrl, getAuthToken } from '../config';
 import { formatDistanceToNow } from 'date-fns';
 import axios from 'axios';
 import TaskStepLog, { type RawStep } from '../components/TaskStepLog';
+import { stripJobResultNoise } from '../lib/workflowLive';
 
 interface Task {
   task_id: string;
@@ -161,10 +162,14 @@ function TaskCard({
         </div>
       ) : steps.length > 0 ? (
         <p className="mt-2 text-xs text-mute" data-testid="history-steps-summary">
-          {steps.length} step{steps.length === 1 ? '' : 's'} - expand for the
+          {steps.length} step{steps.length === 1 ? '' : 's'}: expand for the
           plain-language log
-          {task.result ? ` · ${task.result}` : ''}
-          {task.error ? ` · error: ${task.error}` : ''}
+          {task.result
+            ? ` · ${stripJobResultNoise(task.result) || task.result}`
+            : ''}
+          {task.error
+            ? ` · error: ${stripJobResultNoise(task.error) || task.error}`
+            : ''}
         </p>
       ) : null}
     </div>
