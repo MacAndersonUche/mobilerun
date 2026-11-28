@@ -10,6 +10,7 @@ import {
   isComingSoonApp,
   runModeFor,
 } from './datingRun.ts';
+import type { WorkflowLive } from './workflowLive.ts';
 
 export type ScheduleItem = {
   app: string;
@@ -36,8 +37,12 @@ export type DatingSchedule = {
   next_run?: string | null;
   next_run_label?: string | null;
   last_result?: string | null;
+  last_session_id?: string | null;
+  pending_run?: boolean;
   steps?: string[];
   steps_label?: string | null;
+  /** Live / final status for the latest workflow session */
+  live?: WorkflowLive | null;
 };
 
 /** @deprecated use DatingSchedule / workflow naming in UI */

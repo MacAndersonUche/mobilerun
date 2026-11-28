@@ -227,3 +227,203 @@ def test_run_now_queues_working_apps_only_from_mixed_legacy():
     assert res["result"] == "queued" and put
     assert put[0]["dating_app"] == "com.bumble.app"
     assert put[0].get("run_queue") == []
+
+
+def test_run_now_stamps_session_and_workflow_name():
+    s = _sch(
+        name="Free Apps",
+        items=[
+            {"app": "com.facebook.katana", "runs": 1, "count": 5},
+            {"app": "co.yellw.yellowapp", "runs": 1, "count": 5},
+        ],
+    )
+    store = [s]
+    put = []
+
+    def save(rows):
+        store[:] = rows
+
+    res = ds.run_now(
+        s["id"],
+        load=lambda: store,
+        save=save,
+        recent_jobs=lambda: [],
+        put_job=put.append,
+        reachable=lambda _d: True,
+    )
+    assert res["result"] == "queued"
+    job = put[0]
+    assert job["workflow_id"] == s["id"]
+    assert job["schedule_id"] == s["id"]
+    assert job["workflow_name"] == "Free Apps"
+    sid = job["workflow_session_id"]
+    assert sid and sid == job["run_id"] == job["job_id"]
+    assert res["session_id"] == sid
+    assert store[0]["last_session_id"] == sid
+
+
+def test_run_now_queues_when_active_instead_of_silent_skip():
+    s = _sch(name="Evening")
+    store = [s]
+
+    def save(rows):
+        store[:] = rows
+
+    res = ds.run_now(
+        s["id"],
+        load=lambda: store,
+        save=save,
+        recent_jobs=lambda: [
+            {
+                "job_id": "task_41d68f2ef4c4d808",
+                "status": "running",
+                "device_id": "android_x",
+            }
+        ],
+        put_job=lambda _j: None,
+        reachable=lambda _d: True,
+    )
+    assert res.get("pending") is True
+    assert "waiting for active run" in res["result"]
+    assert store[0].get("pending_run") is True
+    assert "waiting" in (store[0].get("last_result") or "")
+
+
+def test_fire_due_drains_pending_when_phone_free():
+    s = _sch(name="Free Apps")
+    s["pending_run"] = True
+    store = [s]
+    put = []
+
+    def save(rows):
+        store[:] = rows
+
+    res = ds.fire_due(
+        _ts(2026, 11, 28, 20, 30),
+        load=lambda: store,
+        save=save,
+        recent_jobs=lambda: [],
+        put_job=put.append,
+        reachable=lambda _d: True,
+    )
+    assert res and res[0].get("from_pending")
+    assert res[0]["result"] == "queued" and put
+    assert put[0].get("workflow_session_id")
+    assert store[0].get("pending_run") is False
+
+
+def test_live_session_running_shows_step_and_progress():
+    s = _sch(
+        name="Free Apps",
+        items=[
+            {"app": "com.facebook.katana", "runs": 1, "count": 5},
+            {"app": "co.yellw.yellowapp", "runs": 1, "count": 5},
+            {"app": "com.badoo.mobile", "runs": 1, "count": 5},
+            {"app": "com.taggedapp", "runs": 1, "count": 5},
+        ],
+    )
+    sid = "wfs_testsession01"
+    s["last_session_id"] = sid
+    jobs = [
+        {
+            "job_id": "task_yubo",
+            "status": "running",
+            "dating_app": "co.yellw.yellowapp",
+            "workflow_id": s["id"],
+            "workflow_session_id": sid,
+            "run_id": sid,
+            "run_queue": ["com.badoo.mobile", "com.taggedapp"],
+            "state": {
+                "current_app": "co.yellw.yellowapp",
+                "live_messages_done": 2,
+                "yubo_card": {"sent": 2},
+            },
+        },
+        {
+            "job_id": "task_fb",
+            "status": "completed",
+            "dating_app": "com.facebook.katana",
+            "workflow_id": s["id"],
+            "workflow_session_id": sid,
+            "run_id": sid,
+            "result": "sent 5",
+            "state": {"live_messages_done": 5},
+        },
+    ]
+    live = ds.live_session(s, jobs)
+    assert live["status"] == "running"
+    assert live["session_id"] == sid
+    assert live["current_app"] == "co.yellw.yellowapp"
+    assert live["current_app_label"] == "Yubo"
+    assert live["step_index"] == 2
+    assert live["step_total"] == 4
+    assert live["progress"]["messages_sent"] >= 2
+    enriched = ds.with_next(s, jobs=jobs)
+    assert enriched["live"]["status"] == "running"
+    assert "Yubo" in (enriched["live"].get("current_app_label") or "")
+
+
+def test_live_session_final_per_app_results():
+    s = _sch(
+        name="Duo",
+        items=[
+            {"app": "com.bumble.app", "runs": 1, "count": 5},
+            {"app": "com.badoo.mobile", "runs": 1, "count": 5},
+        ],
+    )
+    sid = "wfs_done"
+    s["last_session_id"] = sid
+    jobs = [
+        {
+            "job_id": "task_badoo",
+            "status": "failed",
+            "dating_app": "com.badoo.mobile",
+            "workflow_id": s["id"],
+            "workflow_session_id": sid,
+            "run_id": sid,
+            "error": "phone offline mid run",
+            "state": {},
+        },
+        {
+            "job_id": "task_bumble",
+            "status": "completed",
+            "dating_app": "com.bumble.app",
+            "workflow_id": s["id"],
+            "workflow_session_id": sid,
+            "run_id": sid,
+            "result": "swiped 5",
+            "state": {"swipes_done": 5},
+        },
+    ]
+    live = ds.live_session(s, jobs)
+    assert live["status"] == "failed"
+    by_app = {a["app"]: a for a in live["apps"]}
+    assert by_app["com.bumble.app"]["status"] == "completed"
+    assert by_app["com.badoo.mobile"]["status"] == "failed"
+    assert "offline" in by_app["com.badoo.mobile"]["reason"]
+
+
+def test_next_job_after_keeps_workflow_session():
+    from backend.dating_run import next_job_after
+
+    job = {
+        "dating_run": True,
+        "status": "completed",
+        "device_id": "android_x",
+        "run_id": "wfs_abc",
+        "workflow_id": "wf_1",
+        "schedule_id": "wf_1",
+        "workflow_session_id": "wfs_abc",
+        "workflow_name": "Free Apps",
+        "run_queue": ["com.badoo.mobile"],
+        "run_count": 0,
+        "run_counts": {"com.badoo.mobile": 5},
+        "dry_run": False,
+    }
+    nxt = next_job_after(job)
+    assert nxt is not None
+    assert nxt["workflow_session_id"] == "wfs_abc"
+    assert nxt["workflow_id"] == "wf_1"
+    assert nxt["workflow_name"] == "Free Apps"
+    assert nxt["run_id"] == "wfs_abc"
+    assert nxt["dating_app"] == "com.badoo.mobile"

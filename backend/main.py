@@ -3609,7 +3609,22 @@ def _sched_body(body: DatingScheduleBody) -> Dict[str, Any]:
 
 def _list_workflows_payload():
     ds = _sched_mod()
-    items = [ds.with_next(s) for s in ds.load_all()]
+    jobs: list = []
+    try:
+        from storage import list_recent_jobs
+    except ImportError:
+        try:
+            from backend.storage import list_recent_jobs  # type: ignore
+        except ImportError:
+            list_recent_jobs = None  # type: ignore
+    if list_recent_jobs is not None:
+        try:
+            jobs = list_recent_jobs(limit=60) or []
+        except Exception:
+            jobs = []
+    # Always return every saved workflow. Live status enrichment is best-effort
+    # and must never hide the config list when device/job fetches are flaky.
+    items = [ds.with_next(s, jobs=jobs) for s in ds.load_all()]
     return {
         "workflows": items,
         "schedules": items,  # legacy key kept for older clients
@@ -3728,7 +3743,33 @@ async def run_dating_workflow_now(
             _kick_job(str(res["job_id"]))
         except Exception:
             pass
-    return {"status": res.get("result") or "ok", **res}
+        # Point Dating live activity at this workflow session
+        try:
+            from storage import get_job
+        except ImportError:
+            from backend.storage import get_job  # type: ignore
+        try:
+            job = get_job(str(res["job_id"]))
+        except Exception:
+            job = None
+        if job:
+            dating_mode_state["running"] = True
+            dating_mode_state["paused"] = False
+            dating_mode_state["job_id"] = job.get("job_id")
+            dating_mode_state["current_app"] = job.get("dating_app") or (
+                job.get("state") or {}
+            ).get("current_app")
+            try:
+                _save_dating_runtime(auth)
+            except Exception:
+                pass
+    out = {"status": res.get("result") or "ok", **res}
+    # Surface pending / skipped clearly for the portal notice banner
+    if res.get("pending"):
+        out["pending"] = True
+    if res.get("skipped"):
+        out["skipped"] = True
+    return out
 
 
 @app.get("/api/dating/run-counts")

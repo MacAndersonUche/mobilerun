@@ -33,6 +33,7 @@ function appName(pkg: string): string {
 
 export default function WorkflowsPage() {
   const [deviceId, setDeviceId] = useState('');
+  const [deviceHint, setDeviceHint] = useState<string | null>(null);
   const [runCounts, setRunCounts] = useState<Record<string, number>>({});
 
   const authHeaders = () => ({
@@ -41,16 +42,11 @@ export default function WorkflowsPage() {
 
   useEffect(() => {
     let alive = true;
-    const load = async () => {
+    const loadDevices = async () => {
       try {
-        const [devicesRes, countsRes] = await Promise.all([
-          axios.get(`${getBackendUrl()}/api/devices`, { headers: authHeaders() }),
-          axios
-            .get(`${getBackendUrl()}/api/dating/run-counts`, {
-              headers: authHeaders(),
-            })
-            .catch(() => ({ data: { counts: {} } })),
-        ]);
+        const devicesRes = await axios.get(`${getBackendUrl()}/api/devices`, {
+          headers: authHeaders(),
+        });
         if (!alive) return;
         const list = (devicesRes.data || []) as Array<{
           device_id: string;
@@ -58,12 +54,34 @@ export default function WorkflowsPage() {
         }>;
         const online = list.find((d) => d.connected);
         setDeviceId((prev) => prev || online?.device_id || list[0]?.device_id || '');
-        setRunCounts(countsRes.data?.counts || {});
+        setDeviceHint(
+          list.length === 0
+            ? 'Connect a phone in Devices before saving a workflow.'
+            : null
+        );
       } catch {
-        /* picker still works with empty device until user pairs */
+        // Device fetch is optional for listing saved workflows. Never hide
+        // the workflow list when Devices is flaky.
+        if (!alive) return;
+        setDeviceHint(
+          'Could not refresh Devices. Saved workflows still show below. Connect a phone before saving a new workflow.'
+        );
       }
     };
-    load();
+    const loadCounts = async () => {
+      try {
+        const countsRes = await axios.get(
+          `${getBackendUrl()}/api/dating/run-counts`,
+          { headers: authHeaders() }
+        );
+        if (!alive) return;
+        setRunCounts(countsRes.data?.counts || {});
+      } catch {
+        /* defaults are fine */
+      }
+    };
+    loadDevices();
+    loadCounts();
     return () => {
       alive = false;
     };
@@ -77,9 +95,9 @@ export default function WorkflowsPage() {
           Save dating apps as a named workflow. Run once or repeat on a schedule.
         </p>
       </header>
-      {!deviceId && (
-        <p className="text-sm text-amber-200/90">
-          Connect a phone in Devices before saving a workflow.
+      {deviceHint && (
+        <p className="text-sm text-amber-200/90" data-testid="workflows-device-hint">
+          {deviceHint}
         </p>
       )}
       <DatingSchedules

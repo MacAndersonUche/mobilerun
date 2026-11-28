@@ -429,6 +429,258 @@ def run_active(device_id: str, jobs: List[Dict[str, Any]]) -> Optional[str]:
     return None
 
 
+def stamp_workflow_job(job: Dict[str, Any], s: Dict[str, Any], session_id: str) -> None:
+    """Attach workflow config/status fields onto a dating job (mutates job).
+
+    ``run_id`` stays the dating-run chain id (first job_id) so Dating live
+    activity ``latest_in_run`` keeps working. ``workflow_session_id`` is the
+    portal-facing session key (same value when we mint from that run_id).
+    """
+    wid = s.get("id")
+    job["schedule_id"] = wid
+    job["workflow_id"] = wid
+    job["workflow_session_id"] = session_id
+    job["workflow_name"] = str(s.get("name") or "") or default_workflow_name(
+        list(s.get("items") or [])
+    )
+
+
+def app_label(pkg: Optional[str]) -> str:
+    return RUN_APPS.get(pkg or "", (str(pkg or "app"),))[0].title()
+
+
+def job_progress(job: Dict[str, Any]) -> Dict[str, int]:
+    """Swipes / messages sent / failed from a dating job state (status layer)."""
+    st = job.get("state") if isinstance(job.get("state"), dict) else {}
+    swipes = int(st.get("swipes_done") or 0) or int(st.get("live_likes_done") or 0)
+    messages = int(st.get("openers_sent") or 0) or int(
+        st.get("live_messages_done") or 0
+    )
+    for nest_key in (
+        "yubo_card",
+        "hily_run",
+        "tagged_run",
+        "hinge_fixed",
+        "fb_dating",
+        "boo_run",
+    ):
+        nest = st.get(nest_key)
+        if isinstance(nest, dict):
+            messages = max(messages, int(nest.get("sent") or 0))
+            swipes = max(swipes, int(nest.get("likes") or nest.get("swipes") or 0))
+    failed = 1 if str(job.get("status") or "") == "failed" else 0
+    return {
+        "swipes": swipes,
+        "messages_sent": messages,
+        "failed": failed,
+    }
+
+
+def _session_key(job: Dict[str, Any]) -> str:
+    return str(
+        job.get("workflow_session_id") or job.get("run_id") or job.get("job_id") or ""
+    )
+
+
+def jobs_for_workflow(
+    workflow_id: str, jobs: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """Dating jobs tied to this workflow (any session), newest first preferred."""
+    wid = str(workflow_id or "")
+    out: List[Dict[str, Any]] = []
+    for j in jobs or []:
+        if not isinstance(j, dict):
+            continue
+        if str(j.get("workflow_id") or j.get("schedule_id") or "") != wid:
+            continue
+        out.append(j)
+    return out
+
+
+def latest_session_id(
+    workflow: Dict[str, Any], jobs: List[Dict[str, Any]]
+) -> Optional[str]:
+    """Most recent session for a workflow (stored last_session_id or from jobs)."""
+    stored = str(workflow.get("last_session_id") or "").strip()
+    if stored:
+        return stored
+    for j in jobs_for_workflow(str(workflow.get("id") or ""), jobs):
+        sid = _session_key(j)
+        if sid:
+            return sid
+    return None
+
+
+def session_jobs(session_id: str, jobs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """All child dating jobs for one workflow session (oldest first)."""
+    sid = str(session_id or "")
+    if not sid:
+        return []
+    matched = [
+        j for j in (jobs or []) if isinstance(j, dict) and _session_key(j) == sid
+    ]
+    # list_recent_jobs is newest first; reverse for chronological app order
+    return list(reversed(matched))
+
+
+def live_session(
+    workflow: Dict[str, Any],
+    jobs: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Live / final status for the workflow's latest session.
+
+    While any child dating job is running: status=running, current app,
+    step X of N, and that app's swipe/message progress. When the session
+    ends: per-app completed/failed with reason.
+    """
+    queue, _counts = build_queue(workflow)
+    # Collapse like-after steps for display (one step per dating app run)
+    display_queue = [q for q in queue if q in RUN_APPS]
+    step_total = len(display_queue) or len(list(workflow.get("items") or []))
+    empty: Dict[str, Any] = {
+        "session_id": None,
+        "status": "idle",
+        "current_app": None,
+        "current_app_label": None,
+        "step_index": 0,
+        "step_total": step_total,
+        "progress": {"swipes": 0, "messages_sent": 0, "failed": 0},
+        "apps": [],
+        "job_id": None,
+        "pending_run": bool(workflow.get("pending_run")),
+    }
+    if jobs is None:
+        try:
+            jobs = _storage().list_recent_jobs(limit=60)
+        except Exception:
+            jobs = []
+    sid = latest_session_id(workflow, jobs)
+    if not sid:
+        return empty
+    children = session_jobs(sid, jobs)
+    if not children:
+        # Session id stored but jobs aged out of recent list
+        return {
+            **empty,
+            "session_id": sid,
+            "status": "idle",
+        }
+
+    apps_out: List[Dict[str, Any]] = []
+    running_job: Optional[Dict[str, Any]] = None
+    for j in children:
+        pkg = str(
+            j.get("dating_app") or (j.get("state") or {}).get("current_app") or ""
+        )
+        if pkg and pkg not in RUN_APPS and "#" in pkg:
+            continue  # skip internal like-after steps in UI
+        st = str(j.get("status") or "")
+        prog = job_progress(j)
+        reason = ""
+        if st == "failed":
+            reason = str(j.get("error") or j.get("result") or "failed")
+        elif st == "completed":
+            reason = str(j.get("result") or "completed")
+        apps_out.append(
+            {
+                "app": pkg,
+                "label": app_label(pkg),
+                "status": st or "unknown",
+                "reason": reason,
+                "progress": prog,
+                "job_id": j.get("job_id"),
+            }
+        )
+        if st == "running":
+            running_job = j
+
+    # Pending apps from the active job's remaining queue
+    if running_job is not None:
+        remaining = [q for q in (running_job.get("run_queue") or []) if q in RUN_APPS]
+        seen = {a["app"] for a in apps_out}
+        for pkg in remaining:
+            if pkg in seen:
+                continue
+            apps_out.append(
+                {
+                    "app": pkg,
+                    "label": app_label(pkg),
+                    "status": "pending",
+                    "reason": "",
+                    "progress": {"swipes": 0, "messages_sent": 0, "failed": 0},
+                    "job_id": None,
+                }
+            )
+
+    if running_job is not None:
+        pkg = str(
+            running_job.get("dating_app")
+            or (running_job.get("state") or {}).get("current_app")
+            or ""
+        )
+        # step index: completed apps before this one + 1
+        done_before = sum(
+            1
+            for a in apps_out
+            if a.get("app") != pkg and a.get("status") in ("completed", "failed")
+        )
+        # Prefer position in display_queue when available
+        step_index = done_before + 1
+        if display_queue and pkg in display_queue:
+            # Count how many of this pkg occurrence we are on
+            finished_same = sum(
+                1
+                for a in apps_out
+                if a.get("app") == pkg and a.get("status") in ("completed", "failed")
+            )
+            occ = 0
+            for i, q in enumerate(display_queue):
+                if q != pkg:
+                    continue
+                if occ == finished_same:
+                    step_index = i + 1
+                    break
+                occ += 1
+        prog = job_progress(running_job)
+        return {
+            "session_id": sid,
+            "status": "running",
+            "current_app": pkg,
+            "current_app_label": app_label(pkg),
+            "step_index": step_index,
+            "step_total": step_total or max(step_index, len(apps_out)),
+            "progress": prog,
+            "apps": apps_out,
+            "job_id": running_job.get("job_id"),
+            "pending_run": bool(workflow.get("pending_run")),
+        }
+
+    # Session finished: aggregate final status
+    if any(a.get("status") == "failed" for a in apps_out):
+        final = "failed"
+    elif apps_out and all(
+        a.get("status") in ("completed", "stopped", "cancelled") for a in apps_out
+    ):
+        final = "completed"
+    elif apps_out:
+        final = str(apps_out[-1].get("status") or "idle")
+    else:
+        final = "idle"
+    last = children[-1] if children else None
+    return {
+        "session_id": sid,
+        "status": final,
+        "current_app": None,
+        "current_app_label": None,
+        "step_index": step_total,
+        "step_total": step_total or len(apps_out),
+        "progress": job_progress(last) if last else empty["progress"],
+        "apps": apps_out,
+        "job_id": last.get("job_id") if last else None,
+        "pending_run": bool(workflow.get("pending_run")),
+    }
+
+
 # ---- storage -------------------------------------------------------------
 
 
@@ -469,7 +721,12 @@ def save_all(schedules: List[Dict[str, Any]]) -> None:
     )
 
 
-def with_next(s: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Any]:
+def with_next(
+    s: Dict[str, Any],
+    now: Optional[float] = None,
+    *,
+    jobs: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     out = migrate_schedule(s)
     nr = next_run(out, now)
     out["next_run"] = nr.isoformat() if nr else None
@@ -488,6 +745,18 @@ def with_next(s: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Any]:
         steps.append(bit)
     out["steps"] = steps
     out["steps_label"] = " then ".join(steps) if steps else ""
+    try:
+        out["live"] = live_session(out, jobs)
+    except Exception as e:  # pragma: no cover
+        logger.warning("workflow live status failed: %s", e)
+        out["live"] = {
+            "session_id": out.get("last_session_id"),
+            "status": "idle",
+            "step_index": 0,
+            "step_total": len(steps),
+            "apps": [],
+            "pending_run": bool(out.get("pending_run")),
+        }
     return out
 
 
@@ -497,20 +766,36 @@ def queue_workflow_job(
     put_job: Callable[[Dict[str, Any]], None],
     recent_jobs: Callable[[], List[Dict[str, Any]]],
     reachable: Callable[[str], bool],
+    defer_if_active: bool = True,
 ) -> Dict[str, Any]:
-    """Queue the dating job chain for a workflow. Returns result dict."""
+    """Queue the dating job chain for a workflow. Returns result dict.
+
+    When a run is already active and ``defer_if_active`` is True, the
+    workflow is marked pending (caller persists ``pending_run``) instead of
+    a silent skip.
+    """
     did = str(s.get("device_id") or "")
     res: Dict[str, Any] = {"id": s.get("id")}
-    active = run_active(did, recent_jobs())
+    jobs = recent_jobs()
+    active = run_active(did, jobs)
     if active:
-        res["result"] = f"skipped: run already active ({active})"
+        if defer_if_active:
+            res["result"] = f"queued: waiting for active run to finish ({active})"
+            res["pending"] = True
+            res["active_job_id"] = active
+        else:
+            res["result"] = f"skipped: run already active ({active})"
+            res["skipped"] = True
+            res["active_job_id"] = active
         return res
     if not reachable(did):
         res["result"] = "skipped: phone offline"
+        res["skipped"] = True
         return res
     queue, counts = build_queue(s)
     if not queue:
         res["result"] = "skipped: no runnable apps"
+        res["skipped"] = True
         return res
     job = build_job(
         device_id=did,
@@ -521,12 +806,29 @@ def queue_workflow_job(
         modes=build_modes(s),
         like_caps=build_like_caps(s),
     )
-    job["schedule_id"] = s.get("id")
-    job["workflow_id"] = s.get("id")
+    # Session id = dating run_id (first job_id) so child jobs stay linked and
+    # Dating live activity can still resolve the active app via latest_in_run.
+    session_id = str(job.get("run_id") or job["job_id"])
+    stamp_workflow_job(job, s, session_id)
     put_job(job)
     res["result"] = "queued"
     res["job_id"] = job["job_id"]
+    res["session_id"] = session_id
+    res["workflow_name"] = job.get("workflow_name")
     return res
+
+
+def _apply_queue_result(s: Dict[str, Any], res: Dict[str, Any], *, prefix: str) -> None:
+    """Update workflow row from a queue_workflow_job result."""
+    if res.get("pending"):
+        s["pending_run"] = True
+    elif res.get("result") == "queued" and res.get("job_id"):
+        s["pending_run"] = False
+        if res.get("session_id"):
+            s["last_session_id"] = res["session_id"]
+    s["last_result"] = f"{prefix}{res['result']}" + (
+        f" {res['job_id']}" if res.get("job_id") else ""
+    )
 
 
 def run_now(
@@ -563,9 +865,7 @@ def run_now(
         key = _now_local(now).strftime("%Y-%m-%d %H:%M")
         s["last_fired_key"] = key
         s["last_fired_at"] = int(time.time() if now is None else now)
-        s["last_result"] = f"run now: {res['result']}" + (
-            f" {res['job_id']}" if res.get("job_id") else ""
-        )
+        _apply_queue_result(s, res, prefix="run now: ")
         if s.get("run_mode") == RUN_MODE_ONCE and res.get("result") == "queued":
             s["enabled"] = False
         save(schedules)
@@ -585,13 +885,15 @@ def fire_due(
     put_job: Optional[Callable[[Dict[str, Any]], None]] = None,
     reachable: Optional[Callable[[str], bool]] = None,
 ) -> List[Dict[str, Any]]:
-    """Queue jobs for due schedules. Returns [{id, result, job_id?}]."""
+    """Queue jobs for due schedules and drain pending Run now requests."""
     try:
         schedules = load()
     except Exception as e:
         logger.warning("schedules load failed: %s", e)
         return []
-    if not any(due_slot(s, now) for s in schedules):
+    has_due = any(due_slot(s, now) for s in schedules)
+    has_pending = any(s.get("pending_run") for s in schedules)
+    if not has_due and not has_pending:
         return []
     st = _storage() if (recent_jobs is None or put_job is None) else None
     recent_jobs = recent_jobs or (lambda: st.list_recent_jobs(limit=40))
@@ -625,9 +927,7 @@ def fire_due(
         res["slot"] = key
         if s.get("run_mode") == RUN_MODE_ONCE and res.get("result") == "queued":
             s["enabled"] = False
-        s["last_result"] = f"{key}: {res['result']}" + (
-            f" {res['job_id']}" if res.get("job_id") else ""
-        )
+        _apply_queue_result(s, res, prefix=f"{key}: ")
         logger.info(
             "dating workflow fire id=%s slot=%s result=%s job=%s",
             s.get("id"),
@@ -636,6 +936,54 @@ def fire_due(
             res.get("job_id"),
         )
         results.append(res)
+
+    # Drain Run now / schedule fires that waited for an active device run
+    for s in schedules:
+        if not s.get("pending_run"):
+            continue
+        did = str(s.get("device_id") or "")
+        if run_active(did, recent_jobs()):
+            continue
+        changed = True
+        try:
+            res = queue_workflow_job(
+                s,
+                put_job=put_job,
+                recent_jobs=recent_jobs,
+                reachable=reachable,
+                defer_if_active=False,
+            )
+        except Exception as e:
+            res = {"id": s.get("id"), "result": f"error: {e}"}
+            logger.warning("pending workflow fire failed: %s", e)
+        if res.get("result") == "queued":
+            s["pending_run"] = False
+            if res.get("session_id"):
+                s["last_session_id"] = res["session_id"]
+            if s.get("run_mode") == RUN_MODE_ONCE:
+                s["enabled"] = False
+        elif res.get("skipped") and "offline" in str(res.get("result") or ""):
+            # Keep pending so we retry when the phone is back
+            pass
+        else:
+            # Active again or no apps: clear pending to avoid a stuck flag
+            if res.get("skipped") and "already active" in str(res.get("result") or ""):
+                s["pending_run"] = True
+            else:
+                s["pending_run"] = False
+        s["last_fired_at"] = int(time.time() if now is None else now)
+        s["last_result"] = f"pending: {res['result']}" + (
+            f" {res['job_id']}" if res.get("job_id") else ""
+        )
+        res["from_pending"] = True
+        logger.info(
+            "dating workflow pending id=%s result=%s job=%s",
+            s.get("id"),
+            res["result"],
+            res.get("job_id"),
+        )
+        results.append(res)
+
     if changed:
         try:
             save(schedules)
