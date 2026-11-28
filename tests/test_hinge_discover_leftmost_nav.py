@@ -157,6 +157,45 @@ def test_executor_tapped_discover_history_reaches_photo_heart():
     assert act["fastpath_step"] != "hinge_open_discover"
 
 
+def test_mid_ladder_heart_not_stolen_by_discover_retry():
+    """Baseline (~02:00 28 Nov): heart_tries > 0 continues the ladder.
+
+    Even if Discover history matching were wrong, mid-ladder must not reset
+    to Discover and wipe heart_tries.
+    """
+    tree = (FIX / "hinge_empty_tree.xml").read_text(encoding="utf-8")
+    st = {
+        "bulk_message_new": {
+            "done": 0,
+            "typed": False,
+            "_opened_discover": True,
+            "_discover_waited": True,
+            "heart_tries": 2,
+            "_heart_y": 1528,
+            "awaiting_sheet": False,
+        }
+    }
+    hist = [
+        "Opened Hinge[co.hinge.app]",
+        'Tapped "Discover" — Open Hinge Discover tab (nav xy)',
+        "tap(937,1356) — Hinge Discover photo heart (937, 1356) to open like sheet",
+        "tap(937,1528) — Hinge Discover photo heart (937, 1528) to open like sheet",
+    ]
+    act = plan_hinge_fixed_first_contact(
+        "send 5 first contact messages on hinge",
+        tree,
+        hist,
+        state=st,
+        package="co.hinge.app",
+        dry_run=False,
+        message="hey how are you",
+        target=2,
+    )
+    assert act["fastpath_step"] == "hinge_fixed_fc_photo_heart"
+    assert act["y"] == 1180  # third rung
+    assert st["bulk_message_new"]["heart_tries"] == 3
+
+
 def test_reopen_requires_fresh_discover_before_heart():
     tree = (FIX / "hinge_empty_tree.xml").read_text(encoding="utf-8")
     st = {
