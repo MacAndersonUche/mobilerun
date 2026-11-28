@@ -82,10 +82,13 @@ def is_paid_popup(tree: str) -> bool:
     labels = [_label(n) for n in nodes]
     blob = " ".join(labels)
     blob_l = blob.lower()
-    # Hily message-limit full-screen pack sheet (28 Nov 2026 owner photo)
+    # Hily message-limit full-screen pack sheet (28 Nov 2026 owner photo;
+    # 23:22 Continue variant may omit X — Unlock features + Major Crush + Continue)
     if "unlock features" in blob_l or (
         "major crush" in blob_l and "with no subscription or commitment" in blob_l
     ):
+        return True
+    if "unlock features" in blob_l and "major crush" in blob_l and "continue" in blob_l:
         return True
     # Boo daily-limit full-screen BOO INFINITY sheet (28 Nov 2026 owner photo)
     if (

@@ -70,7 +70,18 @@ _LIVE_PAID_REFUSE = (
     "rewind",
     "send a super like",
     "send superswipe",
+    # Hily Unlock-features message-limit packs (never buy)
+    "big bundle",
+    "top 20 features",
 )
+
+
+def _hily_unlock_features_sheet(tree: str) -> bool:
+    """Hily message-limit Unlock features / Major Crush / Continue sheet."""
+    blob = (tree or "").lower()
+    if "unlock features" not in blob:
+        return False
+    return "major crush" in blob or "continue" in blob or "big bundle" in blob
 
 
 def _norm_blob(node: Dict[str, Any]) -> str:
@@ -806,6 +817,10 @@ def guard_tap_action(
     # (1) ANY node at point with crush/like/paid labels — ignore dump order /
     # clickable flag (real Crush is a non-clickable ImageView).
     block_kws = _POINT_BLOCK_LABELS if dry_run else _LIVE_PAID_REFUSE
+    # Hily Unlock-features sheet: also refuse Continue CTA (not globally —
+    # many free Continues exist elsewhere).
+    if _hily_unlock_features_sheet(tree):
+        block_kws = tuple(block_kws) + ("continue",)
     blocker = find_blocking_label_at(tree, x, y, block_kws)
     if blocker:
         kind = "dry-run mutating" if dry_run else "paid"

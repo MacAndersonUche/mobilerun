@@ -1,0 +1,15 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<!-- Hily message-limit sheet (owner 28 Nov 2026 23:22): Unlock features + Major Crush packs + Continue. Info (i) top-right, NO visible X. -->
+<hierarchy windows="1" nodes="14" empty="false" mode="compact" packages="com.hily.app">
+  <w id="active" t="active" p="com.hily.app" f="1">
+    <n d="Info" c="1" xy="1000,160" b="960,120,1040,200"/>
+    <n t="Unlock features" xy="540,360" b="120,300,960,420"/>
+    <n t="with no subscription or commitment" xy="540,460" b="100,420,980,500"/>
+    <n d="envelope" xy="540,620" b="460,540,620,700"/>
+    <n t="1 Major Crush £4.99" c="1" xy="540,820" b="80,760,1000,880"/>
+    <n t="5 Major Crushes" c="1" xy="540,980" b="80,920,1000,1040"/>
+    <n t="25 Major Crushes" c="1" xy="540,1140" b="80,1080,1000,1200"/>
+    <n t="Top 20 Features BIG BUNDLE" c="1" xy="540,1300" b="80,1240,1000,1360"/>
+    <n t="Continue" c="1" xy="540,2100" b="120,2020,960,2180"/>
+  </w>
+</hierarchy>
