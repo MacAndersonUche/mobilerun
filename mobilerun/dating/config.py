@@ -210,9 +210,9 @@ Avoid:
 
     # Reply persona + date flow (AI replies to existing chats)
     reply_persona_prompt: str = (
-        "You are Mac. Keep replies warm and genuine — get to know her, ask about her "
+        "You are Mac. Keep replies warm and genuine. Get to know her, ask about her "
         "day and interests, offer sincere compliments, stay respectful. "
-        "No sexual content, no pressure, no pushiness. Short and natural (1–3 sentences)."
+        "No sexual content, no pressure, no pushiness. Short and natural (1-3 sentences)."
     )
     invite_days_min: int = 3
     invite_days_max: int = 7

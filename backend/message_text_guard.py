@@ -13,6 +13,8 @@ import re
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
 
+from mobilerun.dating.text_sanitize import contains_em_en_dash, strip_em_en_dashes
+
 # Contact / search fields are allowed to type names — not message bodies
 _CONTACT_TYPE_MARKERS = (
     "type contact",
@@ -318,7 +320,7 @@ def enforce_message_text(
             break
 
     allowed = allowed_message_texts(instruction, job=job, bank_paths=bank_paths)
-    raw = str(action.get("text") or "")
+    raw = strip_em_en_dashes(str(action.get("text") or ""))
     text = _norm(raw)
 
     # Non-messaging goals (e.g. type into Settings search) — no allow-list
@@ -361,7 +363,7 @@ def enforce_message_text(
 
     def _force(canonical: str, source: str) -> Dict[str, Any]:
         out = dict(action)
-        out["text"] = canonical
+        out["text"] = strip_em_en_dashes(canonical)
         out["_text_source"] = source
         out["reason"] = (
             str(action.get("reason") or "")
@@ -371,16 +373,18 @@ def enforce_message_text(
 
     # Exact match
     for a in allowed:
-        if text == a:
+        cleaned = strip_em_en_dashes(a)
+        if text == cleaned or text == a:
             out = dict(action)
-            out["text"] = a
+            out["text"] = cleaned
             out["_text_source"] = "exact_allow"
             return out
     # Case-insensitive → canonical
     for a in allowed:
-        if text.lower() == a.lower():
+        cleaned = strip_em_en_dashes(a)
+        if text.lower() == cleaned.lower() or text.lower() == a.lower():
             out = dict(action)
-            out["text"] = a
+            out["text"] = cleaned
             out["_text_source"] = "casefold_allow"
             return out
 
