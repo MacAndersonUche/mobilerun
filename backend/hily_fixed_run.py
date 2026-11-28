@@ -286,20 +286,30 @@ def plan_hily_fixed_run(
             "hily_fixed_fc_no_targets",
             "hily_fixed_fc_discover_none",
         )
+        message_limit = step == "hily_fixed_fc_message_limit" or (
+            (a or {}).get("stopped_reason") == "message_limit"
+        )
         stopped = (a or {}).get("stopped_reason") in (
             "allowance_exhausted",
             "paywall_done",
+            "message_limit",
         )
         if (
             a is None
             or (a.get("action") == "done")
             or out_of_targets
+            or message_limit
             or (stopped and a.get("action") != "press_button")
         ):
-            hr["msg_end"] = f"sent {sent}/{msgs}" + (
-                " (no more Likes-sent envelopes)" if out_of_targets else ""
-            )
-            # Message "done" must not end the job when Finder likes remain.
+            if message_limit:
+                hr["msg_end"] = (
+                    f"sent {sent}/{msgs} — message limit reached, switched to likes"
+                )
+            else:
+                hr["msg_end"] = f"sent {sent}/{msgs}" + (
+                    " (no more Likes-sent envelopes)" if out_of_targets else ""
+                )
+            # Message "done" / limit must not end the job when Finder likes remain.
             if extra_likes > 0 and likes < extra_likes:
                 hr["phase"] = "likes"
                 hr["recover"] = 0

@@ -129,8 +129,54 @@ def _is_paywall(tree: str) -> bool:
         "out of messages",
         "subscribe",
         "unlock message",
+        "unlock features",
+        "major crush",
+        "major crushes",
+        "with no subscription or commitment",
+        "top 20 features",
+        "big bundle",
     )
     return any(n in blob for n in needles)
+
+
+def _is_message_limit_paywall(tree: str) -> bool:
+    """Full-screen 'Unlock features' / Major Crush pack sheet (message limit)."""
+    blob = _blob(tree)
+    if "unlock features" in blob:
+        return True
+    if "with no subscription or commitment" in blob:
+        return True
+    if "major crush" in blob and any(
+        t in blob for t in ("£", "$", "€", "4.99", "12.99", "27.49", "bundle")
+    ):
+        return True
+    return False
+
+
+def _paywall_close_xy(tree: str) -> Tuple[int, int]:
+    """Top-left X on the Unlock-features sheet — never a paid pack row."""
+    try:
+        from paid_popup import paid_close_target
+    except ImportError:  # pragma: no cover
+        from backend.paid_popup import paid_close_target  # type: ignore
+
+    hit = paid_close_target(tree)
+    if hit and int(hit[1]) < 400 and int(hit[0]) < 250:
+        return int(hit[0]), int(hit[1])
+    # Prefer an unlabeled / close control in the top-left band
+    for n in _parse_compact_nodes(tree):
+        x, y = int(n.get("x") or 0), int(n.get("y") or 0)
+        if not (20 <= x <= 160 and 80 <= y <= 280):
+            continue
+        lab = f"{n.get('text') or ''} {n.get('desc') or ''} {n.get('label') or ''}".lower()
+        nid = str(n.get("id") or "").lower()
+        if any(
+            t in lab or t in nid for t in ("close", "dismiss", "cancel", "×", "✕", "x")
+        ) or (n.get("clickable") and not lab.strip()):
+            if "crush" in lab or "unlock" in lab or "£" in lab:
+                continue
+            return x, y
+    return CLOSE_XY
 
 
 def _on_likes_tab(tree: str) -> bool:
@@ -237,6 +283,49 @@ def plan_hily_fixed_first_contact(
 
     pending = str(bulk.get("awaiting_sent") or "")
     if pending:
+        # Message-limit Unlock-features sheet can cover the composer; close
+        # the X (never a Crush pack) and hand the run over to likes-only.
+        if _is_message_limit_paywall(ui_tree) or (
+            _is_paywall(ui_tree) and not hily_on_mbm(ui_tree)
+        ):
+            if not bulk.get("_limit_x_tapped"):
+                bulk["_limit_x_tapped"] = True
+                st["bulk_message_new"] = bulk
+                xy = _paywall_close_xy(ui_tree)
+                return _fp(
+                    {
+                        "action": "tap",
+                        "x": int(xy[0]),
+                        "y": int(xy[1]),
+                        "reason": (
+                            f"Hily message limit paywall — tap X top-left, "
+                            f"never Major Crush / Unlock packs ({planner})"
+                        ),
+                        "planner": planner,
+                        "llm_provider": None,
+                    },
+                    "hily_fixed_fc_limit_close",
+                )
+            bulk["awaiting_sent"] = ""
+            bulk["send_retry"] = 0
+            bulk["typed"] = False
+            bulk.pop("_limit_x_tapped", None)
+            _clear_stuck_text(bulk)
+            st["bulk_message_new"] = bulk
+            return _fp(
+                {
+                    "action": "done",
+                    "reason": (
+                        f"Hily message limit reached, switched to likes "
+                        f"({done}/{cap} sent) ({planner})"
+                    ),
+                    "planner": planner,
+                    "llm_provider": None,
+                    "dry_run": bool(dry_run),
+                    "stopped_reason": "message_limit",
+                },
+                "hily_fixed_fc_message_limit",
+            )
         box = ""
         for n in _parse_compact_nodes(ui_tree):
             if "textinput" in str(n.get("id") or "").lower() or n.get("editable"):
@@ -260,14 +349,47 @@ def plan_hily_fixed_first_contact(
                     },
                     "hily_fixed_fc_send_retry",
                 )
+            # Still unsent after retry: treat as message limit (owner 28 Nov:
+            # Unlock features / Major Crush packs). Close if paywall is up,
+            # else switch to likes-only — never fail the whole run.
+            if _is_message_limit_paywall(ui_tree) or _is_paywall(ui_tree):
+                if not bulk.get("_limit_x_tapped"):
+                    bulk["_limit_x_tapped"] = True
+                    st["bulk_message_new"] = bulk
+                    xy = _paywall_close_xy(ui_tree)
+                    return _fp(
+                        {
+                            "action": "tap",
+                            "x": int(xy[0]),
+                            "y": int(xy[1]),
+                            "reason": (
+                                f"Hily unsent after retry — close Unlock "
+                                f"features X, never paid ({planner})"
+                            ),
+                            "planner": planner,
+                            "llm_provider": None,
+                        },
+                        "hily_fixed_fc_limit_close",
+                    )
+            bulk["awaiting_sent"] = ""
+            bulk["send_retry"] = 0
+            bulk["typed"] = False
+            bulk.pop("_limit_x_tapped", None)
+            _clear_stuck_text(bulk)
+            st["bulk_message_new"] = bulk
             return _fp(
                 {
-                    "action": "fail",
-                    "reason": f"Hily message did not send ('{pending}' still in the box) — stop ({planner})",
+                    "action": "done",
+                    "reason": (
+                        f"Hily message limit reached, switched to likes "
+                        f"('{pending}' still unsent, {done}/{cap}) ({planner})"
+                    ),
                     "planner": planner,
                     "llm_provider": None,
+                    "dry_run": bool(dry_run),
+                    "stopped_reason": "message_limit",
                 },
-                "hily_fixed_fc_not_sent",
+                "hily_fixed_fc_message_limit",
             )
         done += 1
         bulk["done"] = done
@@ -308,6 +430,46 @@ def plan_hily_fixed_first_contact(
         )
 
     if _is_paywall(ui_tree):
+        # Unlock-features / Major Crush pack sheet: tap top-left X, then
+        # stop messaging so the parent run can switch to Finder likes.
+        if _is_message_limit_paywall(ui_tree):
+            if not bulk.get("_limit_x_tapped"):
+                bulk["_limit_x_tapped"] = True
+                st["bulk_message_new"] = bulk
+                xy = _paywall_close_xy(ui_tree)
+                return _fp(
+                    {
+                        "action": "tap",
+                        "x": int(xy[0]),
+                        "y": int(xy[1]),
+                        "reason": (
+                            f"Hily Unlock features paywall — tap X, never "
+                            f"Major Crush packs ({planner})"
+                        ),
+                        "planner": planner,
+                        "llm_provider": None,
+                    },
+                    "hily_fixed_fc_limit_close",
+                )
+            bulk["awaiting_sent"] = ""
+            bulk["typed"] = False
+            bulk.pop("_limit_x_tapped", None)
+            _clear_stuck_text(bulk)
+            st["bulk_message_new"] = bulk
+            return _fp(
+                {
+                    "action": "done",
+                    "reason": (
+                        f"Hily message limit reached, switched to likes "
+                        f"({done}/{cap} sent) ({planner})"
+                    ),
+                    "planner": planner,
+                    "llm_provider": None,
+                    "dry_run": bool(dry_run),
+                    "stopped_reason": "message_limit",
+                },
+                "hily_fixed_fc_message_limit",
+            )
         return _fp(
             {
                 "action": "press_button",

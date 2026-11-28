@@ -37,12 +37,13 @@ _PRICE_RE = re.compile(
 _PAID_WORDS = re.compile(
     r"premium|\bgold\b|platinum|\bplus\b|boost|super ?like|superswipe|super swipe|coins?\b"
     r"|credits?\b|\bvip\b|spotlight|\broses?\b|\bblast\b|upgrade|subscri|\btrial\b|unlock"
-    r"|infinity|yubucks|hingex|\bcrush\b",
+    r"|infinity|yubucks|hingex|\bcrush\b|major crush|unlock features|big bundle",
     re.I,
 )
 _PAID_CTA = re.compile(
     r"^(?:continue|subscribe|upgrade|buy\b.*|get\b.*|try\b.*|unlock\b.*|start (?:free )?trial"
-    r"|send (?:a )?super ?like|purchase|pay\b.*|see plans|view plans)$",
+    r"|send (?:a )?super ?like|purchase|pay\b.*|see plans|view plans"
+    r"|major crush(?:es)?|\d+\s+major crush(?:es)?|top\s+\d+\s+features.*bundle)$",
     re.I,
 )
 _CLOSE_ORDER = (
@@ -78,6 +79,12 @@ def is_paid_popup(tree: str) -> bool:
         return False
     labels = [_label(n) for n in nodes]
     blob = " ".join(labels)
+    blob_l = blob.lower()
+    # Hily message-limit full-screen pack sheet (28 Nov 2026 owner photo)
+    if "unlock features" in blob_l or (
+        "major crush" in blob_l and "with no subscription or commitment" in blob_l
+    ):
+        return True
     if _PRICE_RE.search(blob):
         return True
     if not _PAID_WORDS.search(blob):

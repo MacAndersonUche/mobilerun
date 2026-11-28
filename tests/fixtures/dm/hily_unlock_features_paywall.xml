@@ -1,0 +1,13 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<!-- Hily message-limit full-screen paywall (owner 28 Nov 2026): Unlock features / Major Crush packs. Small X top-left. -->
+<hierarchy windows="1" nodes="12" empty="false" mode="compact" packages="com.hily.app">
+  <w id="active" t="active" p="com.hily.app" f="1">
+    <n d="Close" c="1" xy="74,160" b="40,120,120,200"/>
+    <n t="Unlock features" xy="540,420" b="120,360,960,480"/>
+    <n t="with no subscription or commitment" xy="540,520" b="100,480,980,560"/>
+    <n t="1 Major Crush £4.99" c="1" xy="540,780" b="80,720,1000,840"/>
+    <n t="5 Major Crushes £12.99" c="1" xy="540,960" b="80,900,1000,1020"/>
+    <n t="25 Major Crushes £27.49" c="1" xy="540,1140" b="80,1080,1000,1200"/>
+    <n t="Top 20 Features BIG BUNDLE £27.49" c="1" xy="540,1320" b="80,1260,1000,1380"/>
+  </w>
+</hierarchy>
