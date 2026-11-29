@@ -197,6 +197,7 @@ def _skip_current_card(
     yc["phase"] = "swipe"
     yc["waits"] = 0
     yc["send_retry"] = 0
+    yc["ime_send_tried"] = False
     yc["typed_n"] = 0
     yc["typed_waited"] = False
     bulk = st.setdefault("bulk_message_new", {})
@@ -294,6 +295,15 @@ def plan_yubo_card_first_contact(
                     f"'{text}' still in the box — tap the up arrow again",
                     x=int(xy[0]),
                     y=int(xy[1]),
+                )
+            # Tap still left text in the box — IME send/Enter once before skip.
+            if not yc.get("ime_send_tried") and not blast_selected(ui_tree):
+                yc["ime_send_tried"] = True
+                return _act(
+                    "ime_action",
+                    "yubo_card_ime_send",
+                    f"IME send — Direct '{text}' still in the box after up-arrow",
+                    ime_action="send",
                 )
             try:
                 from mobilerun.dating.openers import clear_sticky_opener
@@ -407,6 +417,7 @@ def plan_yubo_card_first_contact(
         yc["phase"] = "awaiting_sent"
         yc["waits"] = 0
         yc["send_retry"] = 0
+        yc["ime_send_tried"] = False
         yc["typed_n"] = 0
         yc["typed_waited"] = False
         return _act(

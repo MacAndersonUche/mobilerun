@@ -176,6 +176,8 @@ def test_text_still_in_box_retries_once_then_skips():
     a = _p(TYPED, st)
     assert a["fastpath_step"] == "yubo_card_send_retry"
     a = _p(TYPED, st)
+    assert a["fastpath_step"] == "yubo_card_ime_send"
+    a = _p(TYPED, st)
     assert a["fastpath_step"] == "yubo_card_skip_current"
     assert a["action"] == "press_button" and a.get("button") == "back"
     assert st["yubo_card"]["sent"] == 0
