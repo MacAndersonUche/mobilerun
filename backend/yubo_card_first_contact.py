@@ -160,6 +160,17 @@ def _stop_if_sends_missed(yc: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _tree_has_yubo_package(tree: str) -> bool:
+    """True when the a11y dump's packages= list includes Yubo.
+
+    Without this, launcher folders (e.g. Dunelm on the home grid) can look
+    like a deck card name at x≈42 and open_send taps home forever
+    (task_dc03465154a25acf steps 9–11).
+    """
+    pkgs = re.search(r'packages="([^"]*)"', tree or "")
+    return bool(pkgs and PKG in pkgs.group(1))
+
+
 def _skip_current_card(
     yc: Dict[str, Any], st: Dict[str, Any], *, reason: str
 ) -> Dict[str, Any]:
@@ -171,6 +182,14 @@ def _skip_current_card(
     yc["waits"] = 0
     yc["send_retry"] = 0
     yc["typed_n"] = 0
+    # Never-landed / send-miss skips used to keep store['text'] sticky, so a
+    # long opener that only partially lands (task_5b248fbf5f72ac06 cards 8+)
+    # poisoned every later card. Clear so the next card picks a fresh line.
+    try:
+        from mobilerun.dating.openers import clear_sticky_opener
+    except ImportError:  # pragma: no cover
+        from dating.openers import clear_sticky_opener  # type: ignore
+    clear_sticky_opener(yc)
     bulk = st.setdefault("bulk_message_new", {})
     bulk["last_skip_reason"] = reason
     bulk["skipped_n"] = int(yc.get("skipped_n") or 0)
@@ -385,7 +404,9 @@ def plan_yubo_card_first_contact(
         )
 
     # ---- the deck ----
-    if yubo_on_deck(ui_tree, _log=False):
+    # Require Yubo in packages= so home-screen icons (Dunelm, etc.) are not
+    # treated as People cards when FG briefly leaves the app.
+    if yubo_on_deck(ui_tree, _log=False) and _tree_has_yubo_package(ui_tree):
         yc["recover"] = 0
         name = yubo_deck_card_name(ui_tree) or ""
         if phase in ("swipe", "awaiting_sent"):
