@@ -61,9 +61,49 @@ def test_live_types_then_sends_not_yubucks():
     assert act is not None
     assert act.get("action") == "type"
     assert act.get("text") == "hey how are you"
+    assert act.get("x") == 666 and act.get("y") == 1335
+
+
+def test_unfocused_composer_focuses_before_type():
+    """Same Tagged/FB rule as the card path: never type without focus."""
+    tree = (FIX / "yubo_say_hello.xml").read_text(encoding="utf-8")
+    unfocused = tree.replace('e="1" f="1"', 'e="1"', 1)
+    if unfocused == tree:
+        unfocused = tree.replace(' f="1"', "", 1)
+    st = {"bulk_message_new": {"done": 0, "typed": False, "text": "hey how are you"}}
+    act = plan_yubo_fixed_first_contact(
+        "send 2 first contact messages on Yubo",
+        unfocused,
+        ["Opened Yubo"],
+        state=st,
+        dry_run=False,
+        message="hey how are you",
+        target=2,
+    )
+    assert act is not None
+    assert act.get("fastpath_step") == "yubo_fixed_fc_focus"
+    assert act.get("action") == "tap" and act.get("x") == 666
+    # Focused empty box → type with composer xy (Tagged pattern).
     act2 = plan_yubo_fixed_first_contact(
         "send 2 first contact messages on Yubo",
-        # The line is verified in the box: only then does Send happen.
+        tree,
+        ["Focus the Yubo message box"],
+        state=st,
+        dry_run=False,
+        message="hey how are you",
+        target=2,
+    )
+    assert act2 is not None
+    assert act2.get("action") == "type"
+    assert act2.get("text") == "hey how are you"
+    assert act2.get("x") == 666 and act2.get("y") == 1335
+
+
+def test_live_types_then_sends_continues():
+    tree = (FIX / "yubo_say_hello.xml").read_text(encoding="utf-8")
+    st = {"bulk_message_new": {"done": 0, "typed": True, "text": "hey how are you"}}
+    act2 = plan_yubo_fixed_first_contact(
+        "send 2 first contact messages on Yubo",
         (FIX / "yubo_say_hello_typed.xml").read_text(encoding="utf-8"),
         ["Type Yubo first-contact"],
         state=st,
@@ -76,7 +116,6 @@ def test_live_types_then_sends_not_yubucks():
     assert act2.get("x") == SEND_XY[0]
     assert abs(int(act2.get("y")) - SEND_XY[1]) <= 2
     assert (act2.get("x"), act2.get("y")) != YUBUCKS_XY
-    # r45: counted only once the box is empty (message went)
     assert st["bulk_message_new"]["done"] == 0
     assert st["bulk_message_new"]["awaiting_sent"] == "hey how are you"
     plan_yubo_fixed_first_contact(
