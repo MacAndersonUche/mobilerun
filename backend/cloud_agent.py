@@ -7062,6 +7062,36 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
                 )
             )
             if "tap firewall" in err_l and upsell_refuse:
+                fp_upsell = str(
+                    action.get("fastpath_step") or action.get("_fastpath_step") or ""
+                ).lower()
+                # Never BACK out of Yubo Direct after a false 'Blast' paid-label
+                # refuse on the up-arrow (task_69d341339ee4e013). Keep the sheet
+                # open and let the planner re-emit send.
+                if fp_upsell in ("yubo_card_send", "yubo_card_send_retry"):
+                    logger.warning(
+                        "yubo send firewall refuse — no upsell BACK: %s", err
+                    )
+                    state["steps"] = step + 1
+                    state["last_progress_at"] = int(time.time())
+                    state["last_action"] = f"yubo_send_firewall: {err}"
+                    state["same_tap_streak"] = 0
+                    state["last_tap_key"] = None
+                    state["last_tree_fp"] = None
+                    yc_u = state.get("yubo_card")
+                    if isinstance(yc_u, dict) and yc_u.get("phase") == "awaiting_sent":
+                        yc_u["phase"] = "open"
+                        yc_u["waits"] = 0
+                        state["yubo_card"] = yc_u
+                    history.append(f"yubo_send_firewall: {err}")
+                    state["history"] = history[-40:]
+                    job["state"] = state
+                    job["status"] = "running"
+                    job["error"] = None
+                    job["next_run_at"] = int(time.time())
+                    job["updated_at"] = int(time.time())
+                    _kick_self(job.get("job_id"), job=job)
+                    return job
                 logger.warning(
                     "tap firewall upsell → dismiss/handoff (no job fail): %s", err
                 )
@@ -7146,7 +7176,19 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
                 state["steps"] = step + 1
                 state["last_progress_at"] = int(time.time())
                 state["last_action"] = f"firewall_handoff: {err}"
-                if not _dating_fixed_no_llm(job, instruction, action, state):
+                fp_fw = str(
+                    action.get("fastpath_step") or action.get("_fastpath_step") or ""
+                ).lower()
+                if fp_fw in ("yubo_card_send", "yubo_card_send_retry"):
+                    yc_fw = state.get("yubo_card")
+                    if (
+                        isinstance(yc_fw, dict)
+                        and yc_fw.get("phase") == "awaiting_sent"
+                    ):
+                        yc_fw["phase"] = "open"
+                        yc_fw["waits"] = 0
+                        state["yubo_card"] = yc_fw
+                elif not _dating_fixed_no_llm(job, instruction, action, state):
                     state["_bulk_llm_handoff"] = True
                     state["force_vision_once"] = True
                 state["same_decision_n"] = 0

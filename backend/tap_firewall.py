@@ -846,6 +846,16 @@ def guard_tap_action(
             "needs_vision": True,
         }
 
+    # Yubo Direct up-arrow FIRST — before paid-label checks.
+    # task_69d341339ee4e013 (post-#148): Direct sheet always shows "Blast";
+    # when that TextView's bounds cover SEND_XY, refuse paid label 'Blast'
+    # → upsell BACK closed the sheet (missing n=4, wait_sent, 0 sends).
+    # 00:41 baseline task_dab6f415fef4c7b5 tapped ~978–993,1327–1342.
+    if _yubo_send_zone(action, tree, x, y):
+        out = dict(action)
+        out["_tap_firewall"] = "yubo_send_zone"
+        return out
+
     # (1) ANY node at point with crush/like/paid labels — ignore dump order /
     # clickable flag (real Crush is a non-clickable ImageView).
     block_kws = _POINT_BLOCK_LABELS if dry_run else _LIVE_PAID_REFUSE
@@ -887,10 +897,6 @@ def guard_tap_action(
     if resolved is None and _tagged_send_zone(action, tree, x, y):
         out = dict(action)
         out["_tap_firewall"] = "tagged_send_zone"
-        return out
-    if resolved is None and _yubo_send_zone(action, tree, x, y):
-        out = dict(action)
-        out["_tap_firewall"] = "yubo_send_zone"
         return out
 
     # (2) Overlay up → refuse nav / underneath taps (Chats under Crush sheet).

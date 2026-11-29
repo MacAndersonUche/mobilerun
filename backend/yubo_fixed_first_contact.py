@@ -193,12 +193,13 @@ def _composer(tree: str) -> Optional[Tuple[int, int]]:
 
 
 def _send_right_of_composer(tree: str) -> Optional[Tuple[int, int]]:
-    """Purple up-arrow just to the right of the composer, level with it.
+    """Purple up-arrow: rightmost control in the composer row.
 
-    27 Nov prod: a Samsung Keyboard key at ~(1013, 1469) also sits to the
-    right and slightly below the box. The old scan took the last matching
-    node, so Direct sends missed the arrow (y~1335) and the text stayed
-    in the box.
+    00:41 baseline (task_dab6f415fef4c7b5) tapped ~978–993,1327–1342 — the
+    unlabeled View just right of the EditText. Prefer the rightmost small
+    clickable/View that vertically overlaps the composer (not a keyboard
+    key below it). 27 Nov: scanning by mid-y alone could pick a Samsung
+    key at ~(1013, 1469) when it falsely overlapped.
     """
     edit = None
     for n in _parse_compact_nodes(tree):
@@ -212,7 +213,7 @@ def _send_right_of_composer(tree: str) -> Optional[Tuple[int, int]]:
         return SEND_XY
     mid_y = (int(ey1) + int(ey2)) / 2
     best = None
-    best_score = None
+    best_key = None
     for n in _parse_compact_nodes(tree):
         if n.get("editable"):
             continue
@@ -229,12 +230,21 @@ def _send_right_of_composer(tree: str) -> Optional[Tuple[int, int]]:
         h = int(y2) - int(y1)
         if w > 250 or h > 250:
             continue
+        # Skip mode tabs / paid tiles that share the sheet (Blast).
+        lab = (n.get("text") or n.get("label") or "").strip().lower()
+        if lab in ("blast", "super blast", "direct", "send a message"):
+            continue
         cx, cy = int(n["x"]), int(n["y"])
-        score = abs(cy - mid_y)
-        if best_score is None or score < best_score:
-            best_score = score
+        # Rightmost in the row, then closest to composer mid-y (00:41 arrow).
+        key = (cx, -abs(cy - mid_y))
+        if best_key is None or key > best_key:
+            best_key = key
             best = (cx, cy)
-    return best
+    if best:
+        return best
+    # Dump omitted the unlabeled send View — synthesize beside the box
+    # (same band as SEND_XY / 00:41 good taps).
+    return (min(int(ex2) + 70, 1040), int(mid_y))
 
 
 def _first_new_friend(tree: str) -> Optional[Tuple[int, int]]:
