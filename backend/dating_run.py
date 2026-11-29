@@ -59,11 +59,17 @@ def attach_saved_opener_library(
 
     enabled = []
     if isinstance(lib, dict):
+        try:
+            from mobilerun.dating.openers import template_is_enabled
+        except ImportError:  # pragma: no cover
+            from dating.openers import template_is_enabled  # type: ignore
+
         for t in lib.get("templates") or []:
             if (
                 isinstance(t, dict)
-                and t.get("enabled", True)
+                and template_is_enabled(t)
                 and str(t.get("text") or "").strip()
+                and str(t.get("id") or "").strip()
             ):
                 enabled.append(t)
 

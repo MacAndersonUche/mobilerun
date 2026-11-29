@@ -181,6 +181,17 @@ def plan_yubo_card_first_contact(
     # keep bulk counters in step for the bench/progress readers
     st.setdefault("bulk_message_new", {})["done"] = sent
 
+    # Empty pick must never look "already typed" (empty box == empty text used
+    # to skip type and tap send with no message — #136 regression on phone).
+    if not str(text or "").strip():
+        st["messaging_skip_reason"] = "no saved templates"
+        return _act(
+            "done",
+            "yubo_card_no_saved_templates",
+            f"Yubo messaging skipped — no saved templates ({sent}/{cap})",
+            stopped_reason="no_saved_templates",
+        )
+
     if sent >= cap and phase == "open":
         return _act(
             "done",

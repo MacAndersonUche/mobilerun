@@ -55,7 +55,10 @@ def test_seed_file_has_about_20_slotted_lines(library: OpenerLibrary):
 @pytest.mark.parametrize(
     "hour,minute,expected",
     [
-        (0, 30, "morning"),
+        (0, 0, "evening"),
+        (0, 30, "evening"),
+        (1, 59, "evening"),
+        (2, 0, "morning"),
         (5, 0, "morning"),
         (9, 30, "morning"),
         (11, 59, "morning"),
@@ -64,6 +67,7 @@ def test_seed_file_has_about_20_slotted_lines(library: OpenerLibrary):
         (16, 59, "afternoon"),
         (17, 0, "evening"),
         (23, 0, "evening"),
+        (23, 59, "evening"),
     ],
 )
 def test_bucket_selection_london_slots(hour, minute, expected):
@@ -80,6 +84,38 @@ def test_pick_pool_is_slot_plus_any(library: OpenerLibrary):
     assert pick.bucket == "morning"
     tmpl = next(t for t in library.templates if t.id == pick.template_id)
     assert tmpl.bucket in ("morning", "any")
+
+
+def test_cross_slot_fallback_when_slot_and_any_empty():
+    """02:00 UK is morning — evening-only library must still pick (never bank)."""
+    from mobilerun.dating.openers import OpenerTemplate
+
+    lib = OpenerLibrary(
+        templates=[
+            OpenerTemplate(
+                id="e12",
+                text="custom evening only line",
+                bucket="evening",
+                enabled=True,
+            ),
+            OpenerTemplate(
+                id="e99",
+                text="another evening saved line",
+                bucket="evening",
+                enabled=True,
+            ),
+        ]
+    )
+    now = datetime(2026, 6, 1, 2, 0, 0)  # morning under new slots
+    pick = pick_template_opener(
+        lib, match_id="fc:0", package_name="co.yellw.yellowapp", now=now
+    )
+    assert pick.text in (
+        "custom evening only line",
+        "another evening saved line",
+    )
+    # pick.bucket is the *current* London slot (morning), not the template bucket
+    assert pick.bucket == "morning"
 
 
 def test_no_repeat_same_template_to_same_match(library: OpenerLibrary):

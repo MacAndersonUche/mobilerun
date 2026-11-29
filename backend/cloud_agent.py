@@ -2165,12 +2165,21 @@ def plan_next_action(
         )
         if tg_act:
             try:
-                from message_text_guard import enforce_message_text as _enf_tg
+                from message_text_guard import (
+                    enforce_message_text as _enf_tg,
+                    guard_job_from_agent_state as _gj_tg,
+                )
             except ImportError:
                 from backend.message_text_guard import (  # type: ignore
                     enforce_message_text as _enf_tg,
+                    guard_job_from_agent_state as _gj_tg,
                 )
-            return _enf_tg(tg_act, instruction, history=history)
+            return _enf_tg(
+                tg_act,
+                instruction,
+                history=history,
+                job=_gj_tg(st_tg),
+            )
 
     # r50: Boo dedicated runner (FLAG_SECURE, accessibility + fractional coords)
     if "fixed boo" in instr_l:
@@ -2196,12 +2205,16 @@ def plan_next_action(
                 "_no_llm_handoff": True,
             }
         try:
-            from message_text_guard import enforce_message_text as _enf_boo
+            from message_text_guard import (
+                enforce_message_text as _enf_boo,
+                guard_job_from_agent_state as _gj_boo,
+            )
         except ImportError:
             from backend.message_text_guard import (  # type: ignore
                 enforce_message_text as _enf_boo,
+                guard_job_from_agent_state as _gj_boo,
             )
-        return _enf_boo(boo_act, instruction, history=history)
+        return _enf_boo(boo_act, instruction, history=history, job=_gj_boo(st_boo))
 
     # r50: Breeze / Taimi / Pure / 3Fun fixed like / message runs
     if "fixed app " in instr_l:
@@ -2222,12 +2235,16 @@ def plan_next_action(
                 "_no_llm_handoff": True,
             }
         try:
-            from message_text_guard import enforce_message_text as _enf_fl
+            from message_text_guard import (
+                enforce_message_text as _enf_fl,
+                guard_job_from_agent_state as _gj_fl,
+            )
         except ImportError:
             from backend.message_text_guard import (  # type: ignore
                 enforce_message_text as _enf_fl,
+                guard_job_from_agent_state as _gj_fl,
             )
-        return _enf_fl(fl_act, instruction, history=history)
+        return _enf_fl(fl_act, instruction, history=history, job=_gj_fl(st_fl))
 
     # r49: Tinder fixed auto-swipe — free right-swipes, popups closed,
     # matches get a bank line, no LLM, never paid
@@ -2249,12 +2266,16 @@ def plan_next_action(
                 "_no_llm_handoff": True,
             }
         try:
-            from message_text_guard import enforce_message_text as _enf_td
+            from message_text_guard import (
+                enforce_message_text as _enf_td,
+                guard_job_from_agent_state as _gj_td,
+            )
         except ImportError:
             from backend.message_text_guard import (  # type: ignore
                 enforce_message_text as _enf_td,
+                guard_job_from_agent_state as _gj_td,
             )
-        return _enf_td(td_act, instruction, history=history)
+        return _enf_td(td_act, instruction, history=history, job=_gj_td(st_td))
 
     # r46: Hily fixed run (Likes only / Message + likes) — Finder likes,
     # Likes-sent envelopes, no LLM, never paid
@@ -2281,12 +2302,16 @@ def plan_next_action(
                 "_no_llm_handoff": True,
             }
         try:
-            from message_text_guard import enforce_message_text as _enf_hy
+            from message_text_guard import (
+                enforce_message_text as _enf_hy,
+                guard_job_from_agent_state as _gj_hy,
+            )
         except ImportError:
             from backend.message_text_guard import (  # type: ignore
                 enforce_message_text as _enf_hy,
+                guard_job_from_agent_state as _gj_hy,
             )
-        return _enf_hy(hy_act, instruction, history=history)
+        return _enf_hy(hy_act, instruction, history=history, job=_gj_hy(st_hy))
 
     # Deterministic short-circuit: goal already visible → done (avoids tap loops)
     if not bulk_goal and not secure_folder_goal:
@@ -2306,14 +2331,28 @@ def plan_next_action(
             }
 
     try:
-        from message_text_guard import enforce_message_text as _enforce_msg
+        from message_text_guard import (
+            enforce_message_text as _enforce_msg,
+            guard_job_from_agent_state as _guard_job_from_state,
+        )
     except ImportError:
         from backend.message_text_guard import (  # type: ignore
             enforce_message_text as _enforce_msg,
+            guard_job_from_agent_state as _guard_job_from_state,
         )
 
     def _guard(action: Dict[str, Any]) -> Dict[str, Any]:
-        return _enforce_msg(action, instruction, history=history)
+        # Pass opener_library from agent_state so custom saved templates are
+        # allowed for type (Yubo/Tagged/FB/Hily). Hinge type_keys used to be
+        # the only path that survived because plan-time guard skipped it.
+        return _enforce_msg(
+            action,
+            instruction,
+            history=history,
+            job=_guard_job_from_state(
+                agent_state if isinstance(agent_state, dict) else None
+            ),
+        )
 
     # Notification / runtime permission sheets — never treat as phone locked
     perm = permission_dialog_action(ui_tree, package=package)
@@ -4909,6 +4948,20 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
     history: List[str] = list(state.get("history") or [])
     steps_detail: List[Dict[str, Any]] = list(state.get("steps_detail") or [])
     now = int(time.time())
+    # Ensure saved opener library is on state every step (job stamp may be
+    # empty/missing after #136; reload from job or dating_openers settings).
+    try:
+        from mobilerun.dating.openers import ensure_saved_opener_library_on_state
+    except ImportError:  # pragma: no cover
+        try:
+            from dating.openers import ensure_saved_opener_library_on_state  # type: ignore
+        except ImportError:
+            ensure_saved_opener_library_on_state = None  # type: ignore
+    if ensure_saved_opener_library_on_state is not None:
+        try:
+            ensure_saved_opener_library_on_state(state, job)
+        except Exception:
+            logger.exception("ensure opener library on state failed")
     # r45: a job that waited for the phone starts its clocks when it starts
     created = int(job.get("started_at") or job.get("created_at") or now)
     state["job_id"] = str(job.get("job_id") or "")
@@ -6597,20 +6650,13 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
         action["_instruction"] = instruction
         action["_dry_run"] = bool(job.get("dry_run") or state.get("dry_run"))
         action["dry_run"] = bool(action.get("dry_run") or action["_dry_run"])
-        action["_job"] = {
-            k: job.get(k)
-            for k in (
-                "message_text",
-                "bank_text",
-                "selected_message",
-                "allowed_message_text",
-                "message_bank",
-                "allowed_messages",
-                "bank_messages",
-                "opener_library",
+        try:
+            from message_text_guard import guard_job_from_agent_state as _gj_exec
+        except ImportError:
+            from backend.message_text_guard import (  # type: ignore
+                guard_job_from_agent_state as _gj_exec,
             )
-            if job.get(k) is not None
-        }
+        action["_job"] = _gj_exec(state, job=job)
         action["_history"] = list(history[-16:])
         # r26: never execute internal markers — resolve to LLM/wait first
         if str(action.get("action") or "").lower() in (
