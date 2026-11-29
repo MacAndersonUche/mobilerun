@@ -345,3 +345,34 @@ def test_executor_defaults_humanize_true(monkeypatch):
     assert seen["command"] == "input_text"
     assert seen["params"]["humanize"] is True
     assert "Typed" in out
+
+
+def test_executor_taps_composer_xy_before_type(monkeypatch):
+    """Yubo/Tagged pass composer (x,y) on type — tap focus before input_text."""
+    import backend.cloud_agent as ca
+    import backend.device_rpc as rpc
+    import backend.message_text_guard as guard
+
+    calls: list = []
+
+    def fake_call_device(device_id, command, params=None, timeout_s=25.0, **kw):
+        calls.append((command, dict(params or {})))
+        return {"ok": True, "via": "a11y", "acked": True}
+
+    monkeypatch.setattr(rpc, "call_device", fake_call_device)
+    monkeypatch.setattr(
+        guard, "enforce_message_text", lambda action, instr, **kw: action
+    )
+    out = ca.execute_action(
+        "test-device",
+        {
+            "action": "type",
+            "text": "Hey there, what's something that made you laugh lately?",
+            "clear": True,
+            "x": 466,
+            "y": 1334,
+        },
+    )
+    assert calls[0][0] == "tap" and calls[0][1]["x"] == 466 and calls[0][1]["y"] == 1334
+    assert calls[1][0] == "input_text"
+    assert "Typed" in out

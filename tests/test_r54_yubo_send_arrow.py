@@ -18,8 +18,16 @@ INSTR = "send 5 first contact messages on yubo"
 
 
 def _p(tree, st, target=5):
+    msg = "hey how are you"
+    st.setdefault(
+        "opener_library",
+        {"templates": [{"id": "n01", "text": msg, "bucket": "any", "enabled": True}]},
+    )
+    yc = st.get("yubo_card")
+    if isinstance(yc, dict):
+        yc.setdefault("text", msg)
     return plan_yubo_card_first_contact(
-        INSTR, tree, [], state=st, message="hey how are you", target=target
+        INSTR, tree, [], state=st, message=msg, target=target
     )
 
 

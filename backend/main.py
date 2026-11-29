@@ -624,6 +624,43 @@ async def health():
     return _health_payload()
 
 
+def _build_info() -> dict:
+    """Deployed git SHA/ref when present (written by deploy.yml into build_info.json)."""
+    import json
+    from pathlib import Path
+
+    for p in (
+        Path(__file__).resolve().parent / "build_info.json",
+        Path("/var/task/backend/build_info.json"),
+    ):
+        try:
+            if p.is_file():
+                data = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            continue
+    return {
+        "sha": os.environ.get("GIT_SHA")
+        or os.environ.get("GITHUB_SHA")
+        or os.environ.get("COMMIT_SHA")
+        or "unknown",
+        "ref": os.environ.get("GIT_REF") or os.environ.get("GITHUB_REF_NAME") or "",
+    }
+
+
+@app.get("/api/version")
+async def api_version():
+    """Public build identity so phone-run forensics can confirm the deployed SHA."""
+    info = _build_info()
+    return {
+        "service": "mobilerun",
+        "sha": info.get("sha") or "unknown",
+        "ref": info.get("ref") or "",
+        "built_at": info.get("built_at") or "",
+    }
+
+
 def _lan_endpoints(port: Optional[int] = None) -> tuple[str, str]:
     """HTTP + WS URLs for laptop LAN (mDNS / QR)."""
     try:

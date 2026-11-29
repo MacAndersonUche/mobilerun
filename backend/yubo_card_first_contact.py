@@ -41,6 +41,7 @@ try:
         yubo_on_deck,
     )
     from yubo_fixed_first_contact import (
+        _composer,
         _on_paywall,
         _send_right_of_composer,
         allowed_message,
@@ -57,6 +58,7 @@ except ImportError:  # pragma: no cover
         yubo_on_deck,
     )
     from backend.yubo_fixed_first_contact import (  # type: ignore
+        _composer,
         _on_paywall,
         _send_right_of_composer,
         allowed_message,
@@ -327,6 +329,8 @@ def plan_yubo_card_first_contact(
                 if sel and sel.get("action") == "tap"
                 else DIRECT_XY
             )
+            yc["focus_tries"] = 0
+            yc["typed_n"] = 0
             return _act(
                 "tap",
                 "yubo_card_select_direct",
@@ -335,8 +339,42 @@ def plan_yubo_card_first_contact(
                 y=int(xy[1]),
             )
         yc["direct_tries"] = 0
+        # Tagged/FB pattern (prod 29 Nov): after Direct, the tile can steal
+        # focus from the EditText. Typing with no focused field leaves the
+        # box empty (task_f65c541f535d4f74) while Tagged (which passes
+        # composer xy and focuses first) lands the same saved templates.
+        edit_xy = _composer(ui_tree)
+        if not edit_xy:
+            return _act(
+                "wait",
+                "yubo_card_wait_composer",
+                "Waiting for the Yubo Direct message box",
+                seconds=1.0,
+                delay_s=1.0,
+            )
         box = composer_text(ui_tree)
+        focused = False
+        for n in _parse_compact_nodes(ui_tree):
+            if n.get("editable") and n.get("focused"):
+                focused = True
+                break
         if box.lower() != text.lower():
+            if not focused:
+                focus_tries = int(yc.get("focus_tries") or 0) + 1
+                yc["focus_tries"] = focus_tries
+                if focus_tries > 2:
+                    return _act(
+                        "fail",
+                        "yubo_card_focus_failed",
+                        "Yubo Direct box never took focus — stop, nothing typed",
+                    )
+                return _act(
+                    "tap",
+                    "yubo_card_focus_composer",
+                    "Focus the Yubo Direct box before typing",
+                    x=int(edit_xy[0]),
+                    y=int(edit_xy[1]),
+                )
             if yc.get("typed_n", 0) >= 2:
                 return _act(
                     "fail",
@@ -344,12 +382,15 @@ def plan_yubo_card_first_contact(
                     f"Text box shows '{box[:30]}' not '{text}' after 2 tries — stop",
                 )
             yc["typed_n"] = int(yc.get("typed_n") or 0) + 1
+            yc["focus_tries"] = 0
             return _act(
                 "type",
                 "yubo_card_type",
                 f"Type '{text}' in the Direct box",
                 text=text,
                 clear=True,
+                x=int(edit_xy[0]),
+                y=int(edit_xy[1]),
             )
         if blast_selected(ui_tree):  # belt and braces
             return _act(
@@ -428,6 +469,7 @@ def plan_yubo_card_first_contact(
         yc["cards"] = cards + 1
         yc["card"] = name
         yc["typed_n"] = 0
+        yc["focus_tries"] = 0
         xy = _pill(ui_tree)
         return _act(
             "tap",

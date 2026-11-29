@@ -4621,6 +4621,26 @@ def execute_action(device_id: str, action: Dict[str, Any]) -> str:
             raise RuntimeError(str(guarded.get("reason") or "message text guard"))
         action.update(guarded)
         text = str(action.get("text") or "")
+        # Tagged/Yubo/FB pass composer (x,y) on type. Tap it first so
+        # input_text has a focused EditText (Yubo Direct tile steals focus;
+        # prod task_f65c541f535d4f74 left the box empty after 2 type tries).
+        try:
+            fx = action.get("x")
+            fy = action.get("y")
+            if fx is not None and fy is not None and str(text or "").strip():
+                call_device(
+                    device_id,
+                    "tap",
+                    {"x": int(fx), "y": int(fy)},
+                    timeout_s=12,
+                )
+                time.sleep(0.35)
+                action["_pre_type_focus_xy"] = [int(fx), int(fy)]
+        except Exception as focus_err:
+            logger.info(
+                "pre-type composer tap skipped: %s",
+                focus_err,
+            )
         # Device ACK is fast (typing may continue briefly). Cap wait well above
         # the old 20s wall that caused offline_streak after chunked SET_TEXT.
         last_err: Optional[Exception] = None
@@ -6906,19 +6926,42 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
                 state["last_action"] = f"blind_type_unreachable: {err}"
                 history.append(f"blind_type_unreachable: {err}")
                 state["history"] = history[-40:]
+                _record_step(
+                    f"fail: {job['error']}",
+                    ok=False,
+                    screenshot_key=shot_key,
+                )
                 job["state"] = state
                 job["completed_at"] = int(time.time())
                 job["updated_at"] = int(time.time())
                 return job
-            # Unknown execute errors → hand off, don't re-raise into lease leak
+            # Unknown execute errors → hand off, don't re-raise into lease leak.
+            # Dating fixed type misses (Yubo Direct unfocused) used to leave no
+            # Typed/fail row in steps_detail — record them so phone runs are
+            # diagnosable (task_f65c541f535d4f74).
             logger.warning("execute RuntimeError → handoff: %s", err)
             state["steps"] = step + 1
             state["last_action"] = f"exec_handoff: {err}"
+            history.append(f"exec_handoff: {err}")
+            state["history"] = history[-40:]
+            if kind in ("type", "type_text", "input_text"):
+                _record_step(
+                    f"type_failed: {err}",
+                    ok=False,
+                    screenshot_key=shot_key,
+                    verify=err[:200],
+                )
+                logger.info(
+                    "dating_type_exec_failed job=%s text=%r focus_xy=%s err=%s",
+                    job.get("job_id"),
+                    str(action.get("text") or "")[:80],
+                    action.get("_pre_type_focus_xy")
+                    or [action.get("x"), action.get("y")],
+                    err[:160],
+                )
             if not _dating_fixed_no_llm(job, instruction, action, state):
                 state["_bulk_llm_handoff"] = True
                 state["force_vision_once"] = True
-            history.append(f"exec_handoff: {err}")
-            state["history"] = history[-40:]
             job["state"] = state
             job["status"] = "running"
             job["next_run_at"] = int(time.time())

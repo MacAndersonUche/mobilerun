@@ -31,8 +31,17 @@ PAID = {YUBUCKS_XY, ROCKET_XY, (855, 1202)}
 
 
 def _p(tree, st, target=2, dry=False):
+    # Saved-templates-only (#136+): seed library so messaging is not skipped.
+    msg = "hey how are you"
+    st.setdefault(
+        "opener_library",
+        {"templates": [{"id": "n01", "text": msg, "bucket": "any", "enabled": True}]},
+    )
+    yc = st.get("yubo_card")
+    if isinstance(yc, dict):
+        yc.setdefault("text", msg)
     return plan_yubo_card_first_contact(
-        INSTR, tree, [], state=st, dry_run=dry, message="hey how are you", target=target
+        INSTR, tree, [], state=st, dry_run=dry, message=msg, target=target
     )
 
 
@@ -46,6 +55,26 @@ def test_detectors():
     assert sent_seen(SENT, "hey how are you")
     assert not sent_seen(DIRECT, "hey how are you")  # hint "Send a message" ≠ sent
     assert not sent_seen(TYPED, "hey how are you")  # text in the box doesn't count
+
+
+def test_unfocused_direct_box_focuses_before_type():
+    """Prod 29 Nov task_f65c541f: Direct tile steals focus → empty type.
+
+    Mirror Tagged: tap the EditText before issuing type, and pass composer xy.
+    """
+    # Fixture EditText is focused (f=1); strip focus to simulate post-Direct.
+    unfocused = DIRECT.replace('e="1" f="1"', 'e="1"')
+    assert 'f="1"' not in unfocused or unfocused.count('f="1"') < DIRECT.count('f="1"')
+    st: dict = {}
+    _p(DECK, st)
+    a = _p(unfocused, st)
+    assert a["fastpath_step"] == "yubo_card_focus_composer"
+    assert a["action"] == "tap" and a.get("x") and a.get("y")
+    # After focus, type with composer coordinates (Tagged pattern).
+    a = _p(DIRECT, st)
+    assert a["fastpath_step"] == "yubo_card_type"
+    assert a["text"] == "hey how are you" and a.get("clear") is True
+    assert a.get("x") == 466 and a.get("y") == 1334
 
 
 def test_full_card_cycle_two_messages():
@@ -79,6 +108,7 @@ def test_full_card_cycle_two_messages():
     ]
     assert _xy(acts[0]) == (210, 2000)  # the pill, not the rocket
     assert acts[2]["text"] == "hey how are you" and acts[2]["clear"] is True
+    assert acts[2].get("x") == 466 and acts[2].get("y") == 1334
     assert _xy(acts[3]) == SEND_XY
     assert steps[6] == "yubo_card_fixed_like_swipe"
     assert acts[6]["x2"] > acts[6]["x1"]  # right swipe
@@ -152,10 +182,15 @@ def test_dry_run_taps_nothing():
 
 
 def test_routed_from_bulk_and_cloud_agent_without_llm():
-    st: dict = {}
+    lib = {
+        "templates": [
+            {"id": "n01", "text": "hey how are you", "bucket": "any", "enabled": True}
+        ]
+    }
+    st: dict = {"opener_library": lib}
     a = plan_bulk_bench(INSTR, DECK, [], state=st, package="co.yellw.yellowapp")
     assert a["fastpath_step"] == "yubo_card_open_send"
-    st2: dict = {}
+    st2: dict = {"opener_library": lib}
     b = ca.plan_next_action(
         INSTR, DECK, [], package="co.yellw.yellowapp", agent_state=st2
     )

@@ -452,8 +452,59 @@ def plan_yubo_fixed_first_contact(
         # PR #83 rule, every app (video, 24 Nov 2026): Send only when the
         # exact line is verified in the box. A type that never landed
         # retypes (bounded) — it must never reach Send.
+        # Tagged/FB (prod 29 Nov): focus the composer before type — after
+        # Direct the tile can steal focus and input_text leaves the box
+        # empty (task_f65c541f535d4f74).
+        edit_xy = _composer(ui_tree)
+        if not edit_xy:
+            return _fp(
+                {
+                    "action": "wait",
+                    "seconds": 1.0,
+                    "delay_s": 1.0,
+                    "reason": f"Waiting for the Yubo message box ({planner})",
+                    "planner": planner,
+                    "llm_provider": None,
+                },
+                "yubo_fixed_fc_wait_composer",
+            )
         box = composer_text(ui_tree)
+        focused = False
+        for n in _parse_compact_nodes(ui_tree):
+            if n.get("editable") and n.get("focused"):
+                focused = True
+                break
         if not bulk.get("typed") or box.lower() != text.lower():
+            if not focused:
+                focus_tries = int(bulk.get("focus_tries") or 0) + 1
+                bulk["focus_tries"] = focus_tries
+                st["bulk_message_new"] = bulk
+                if focus_tries > 2:
+                    return _fp(
+                        {
+                            "action": "fail",
+                            "reason": (
+                                f"Yubo message box never took focus — stop, "
+                                f"nothing sent ({planner})"
+                            ),
+                            "planner": planner,
+                            "llm_provider": None,
+                        },
+                        "yubo_fixed_fc_focus_fail",
+                    )
+                return _fp(
+                    {
+                        "action": "tap",
+                        "x": int(edit_xy[0]),
+                        "y": int(edit_xy[1]),
+                        "reason": (
+                            f"Focus the Yubo message box before typing ({planner})"
+                        ),
+                        "planner": planner,
+                        "llm_provider": None,
+                    },
+                    "yubo_fixed_fc_focus",
+                )
             tries = int(bulk.get("type_tries") or 0)
             if tries >= 2:
                 return _fp(
@@ -470,6 +521,7 @@ def plan_yubo_fixed_first_contact(
                 )
             bulk["type_tries"] = tries + 1
             bulk["typed"] = True
+            bulk["focus_tries"] = 0
             st["bulk_message_new"] = bulk
             return _fp(
                 {
@@ -479,6 +531,8 @@ def plan_yubo_fixed_first_contact(
                     "planner": planner,
                     "llm_provider": None,
                     "clear": True,
+                    "x": int(edit_xy[0]),
+                    "y": int(edit_xy[1]),
                 },
                 "yubo_fixed_fc_type",
             )
