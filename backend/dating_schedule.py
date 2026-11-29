@@ -1113,7 +1113,9 @@ def _build_resume_job(
     now = int(time.time())
     prev_lib = failed_job.get("opener_library")
     if not isinstance(prev_lib, dict):
-        st = failed_job.get("state") if isinstance(failed_job.get("state"), dict) else {}
+        st = (
+            failed_job.get("state") if isinstance(failed_job.get("state"), dict) else {}
+        )
         prev_lib = st.get("opener_library") if isinstance(st, dict) else None
     resumed = build_job(
         device_id=str(failed_job.get("device_id") or workflow.get("device_id") or ""),
@@ -1245,7 +1247,11 @@ def resume_failed(
             save(schedules)
             return res
         if not reachable(did):
-            res = {"id": s.get("id"), "result": "skipped: phone offline", "skipped": True}
+            res = {
+                "id": s.get("id"),
+                "result": "skipped: phone offline",
+                "skipped": True,
+            }
             _apply_queue_result(s, res, prefix="resume: ")
             save(schedules)
             return res
@@ -1258,7 +1264,8 @@ def resume_failed(
             (
                 j
                 for j in reversed(children)
-                if str(j.get("status") or "").lower() in ("failed", "stopped", "cancelled")
+                if str(j.get("status") or "").lower()
+                in ("failed", "stopped", "cancelled")
             ),
             None,
         )

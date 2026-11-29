@@ -408,7 +408,10 @@ def test_resume_failed_marks_pending_when_other_run_active():
         s["id"],
         load=lambda: store,
         save=lambda rows: store.__setitem__(slice(None), rows),
-        recent_jobs=lambda: [failed, {"job_id": "task_live", "status": "running", "device_id": s["device_id"]}],
+        recent_jobs=lambda: [
+            failed,
+            {"job_id": "task_live", "status": "running", "device_id": s["device_id"]},
+        ],
         put_job=lambda _j: pytest.fail("resume should not queue while active"),
         reachable=lambda _d: True,
     )
