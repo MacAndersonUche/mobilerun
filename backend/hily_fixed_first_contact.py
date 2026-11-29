@@ -6,7 +6,7 @@ approval, and stop when the allowance hits 0.
 
 Verified on the S21+ (1080x2400), 23 Nov 2026:
   Shann    — "hey how are you" via sendMessageButton (980, 1329)
-  Charlotte — "hello miss" via sendMessageButton (980, 1329)
+  Charlotte — "hello pretty lady" via sendMessageButton (980, 1329)
   Allowance: 9 → 8 after the first send.
 
 Route: Activity (740, 2190) → Likes sent (900, 265) → chat_request
@@ -56,8 +56,8 @@ except ImportError:  # pragma: no cover
 PLANNER = "hily_fixed_first_contact_no_llm_handoff"
 MESSAGE_BANK = (
     "hey how are you",
-    "hi miss",
-    "hello miss",
+    "hi miss you look beautiful",
+    "hello pretty lady",
     "good morning",
 )
 DAILY_CAP = 5

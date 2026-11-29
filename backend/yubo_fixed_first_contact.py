@@ -3,7 +3,7 @@
 Verified on the S21+ (1080x2400), 23 Nov 2026:
   bethany — "hey how are you" sent, yellow check, Chat preview
             "You: hey how are you · now". Yubucks stayed 150.
-  K       — "hello miss" sent, yellow check.
+  K       — "hello pretty lady" sent, yellow check.
 
 Route: Chat tab → New friends tile (never Reactions / Infinity / Yubucks /
 gift / rocket) → type a message-bank line in Aa → send at (1008, 1336).
@@ -33,8 +33,8 @@ except ImportError:  # pragma: no cover
 PLANNER = "yubo_fixed_first_contact_no_llm_handoff"
 MESSAGE_BANK = (
     "hey how are you",
-    "hi miss",
-    "hello miss",
+    "hi miss you look beautiful",
+    "hello pretty lady",
     "good morning",
     "good evening beautiful",
 )

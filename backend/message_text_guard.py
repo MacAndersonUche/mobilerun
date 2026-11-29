@@ -34,10 +34,10 @@ def extract_quoted_message_text(instruction: str) -> Optional[str]:
     if not text:
         return None
     patterns = (
-        # message "hello miss" to 3 new profiles / reply "hey" to 5 chats
+        # message "hello pretty lady" to 3 new profiles / reply "hey" to 5 chats
         r"(?:message|reply|auto[- ]?message|send)\s+[\"']([^\"']+)[\"']\s+to\b",
         r"(?:and\s+)?(?:say|send|tell|text)\s*[:\-]?\s*[\"'](.+?)[\"']",
-        # r45: '... first contact messages on facebook dating "hi miss …"'
+        # r45: '... first contact messages on facebook dating "hi miss you look beautiful"'
         r"messages?\s+on\s+[\w ]+?\s+\"([^\"]{1,500})\"\s*$",
         # r53: portal fixed runs carry Mac's text as a trailing quote,
         # e.g. 'fixed tagged message 5 "hello how are you"'
@@ -108,8 +108,8 @@ def extract_user_message_text(instruction: str) -> Optional[str]:
 
 CORE_MESSAGE_BANK = (
     "hey how are you",
-    "hi miss",
-    "hello miss",
+    "hi miss you look beautiful",
+    "hello pretty lady",
     "good morning",
     "good evening beautiful",
 )

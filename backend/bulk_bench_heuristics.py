@@ -327,8 +327,8 @@ def parse_bulk_goal(instruction: str) -> Optional[Dict[str, Any]]:
     # First-contact from Discover. Quoted text or the message bank only.
     _MESSAGE_BANK = (
         "hey how are you",
-        "hi miss",
-        "hello miss",
+        "hi miss you look beautiful",
+        "hello pretty lady",
         "good morning",
     )
     fc = re.search(
@@ -354,7 +354,7 @@ def parse_bulk_goal(instruction: str) -> Optional[Dict[str, Any]]:
             "first_contact": True,
         }
 
-    # New-contact messaging: message "hello miss" to 5 new profiles on Hinge
+    # New-contact messaging: message "hello pretty lady" to 5 new profiles on Hinge
     qm_new_quoted = re.search(
         r"(?:reply|message|auto[- ]?message)\s+[\"']([^\"']+)[\"']\s+"
         r"to\s+(\d+)\s+new\s+(?:profiles?|matches|contacts|people)",

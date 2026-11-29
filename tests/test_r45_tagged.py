@@ -35,7 +35,14 @@ PAID = _tree(
 
 
 def _plan(inst, tree, st, dry=False):
-    return plan_tagged_fixed(inst, tree, [], state=st, dry_run=dry, message="hi miss")
+    # Force the under-test line once tagged_fixed exists — live runs pick
+    # from the opener library. Do not create tagged_fixed early (skip paths
+    # rely on the planner owning that blob).
+    msg = "hi miss you look beautiful"
+    tf = st.get("tagged_fixed")
+    if isinstance(tf, dict):
+        tf["text"] = msg
+    return plan_tagged_fixed(inst, tree, [], state=st, dry_run=dry, message=msg)
 
 
 def test_parse_and_instruction():
@@ -106,8 +113,8 @@ def test_message_full_cycle():
     assert (a["x"], a["y"]) != (540, 1911)
     assert (a["x"], a["y"]) != (860, 1908)
     a = _plan(inst, THREAD.format(t=""), st)  # type bank text
-    assert a["action"] == "type" and a["text"] == "hi miss"
-    a = _plan(inst, THREAD.format(t="hi miss"), st)  # send arrow
+    assert a["action"] == "type" and a["text"] == "hi miss you look beautiful"
+    a = _plan(inst, THREAD.format(t="hi miss you look beautiful"), st)  # send arrow
     assert a["action"] == "tap" and (a["x"], a["y"]) == (990, 2200)
     a = _plan(inst, THREAD.format(t=""), st)  # box cleared → sent → Back
     assert a["action"] == "press_button" and a["button"] == "back"
@@ -133,7 +140,7 @@ def test_message_opens_your_message_on_the_profile():
     inst = "fixed tagged message 1"
     _plan(inst, DECK, st)
     a = _plan(inst, your_msg, st)
-    assert a["action"] == "type" and a["text"] == "hi miss"
+    assert a["action"] == "type" and a["text"] == "hi miss you look beautiful"
 
 
 def test_message_falls_back_to_profile_message_button():
@@ -146,10 +153,20 @@ def test_message_falls_back_to_profile_message_button():
 
 
 def test_message_not_sent_retries_then_stops():
-    st = {"tagged_fixed": {"done": 0, "phase": "compose", "awaiting_sent": "hi miss"}}
-    a = _plan("fixed tagged message 2", THREAD.format(t="hi miss"), st)
+    st = {
+        "tagged_fixed": {
+            "done": 0,
+            "phase": "compose",
+            "awaiting_sent": "hi miss you look beautiful",
+        }
+    }
+    a = _plan(
+        "fixed tagged message 2", THREAD.format(t="hi miss you look beautiful"), st
+    )
     assert a["action"] == "tap" and "again" in a["reason"]
-    a = _plan("fixed tagged message 2", THREAD.format(t="hi miss"), st)
+    a = _plan(
+        "fixed tagged message 2", THREAD.format(t="hi miss you look beautiful"), st
+    )
     assert a["action"] == "fail"
 
 
@@ -247,7 +264,7 @@ def test_focus_composer_when_keyboard_is_closed():
         '<n i="userName" t="leidy" xy="373,148" b="[317,115][429,181]" />'
         '<n t="Say hello" xy="540,1800" b="[414,1760][666,1840]" />'
         '<n t="Make the first move with leidy!" xy="540,1900" b="[253,1870][827,1950]" />'
-        '<n e="1" h="Your message" t="hi miss" c="1" i="etMessageEditText" '
+        '<n e="1" h="Your message" t="hi miss you look beautiful" c="1" i="etMessageEditText" '
         'xy="603,2196" b="[284,2140][922,2250]" />'
         '<n i="imSendMessageButton" cls="ImageView" xy="995,2187" b="[943,2130][1048,2250]" />'
     )
@@ -286,24 +303,24 @@ def test_counts_send_before_existing_hook_then_green_heart():
     """
     sent = _tree(
         '<n i="userName" t="Gaby J" xy="540,140" b="[200,80][880,200]" />'
-        '<n i="tvMessageText" t="hi miss" xy="700,900" b="[400,850][1000,950]" />'
-        '<n i="clOuterMessageItem" t="hi miss" xy="700,900" b="[400,850][1000,950]" />'
+        '<n i="tvMessageText" t="hi miss you look beautiful" xy="700,900" b="[400,850][1000,950]" />'
+        '<n i="clOuterMessageItem" t="hi miss you look beautiful" xy="700,900" b="[400,850][1000,950]" />'
         '<n e="1" h="Your message" t="" c="1" i="etMessageEditText" '
         'xy="500,1320" b="[40,1270][900,1370]" />'
         '<n i="imSendMessageButton" xy="995,1320" b="[950,1270][1040,1370]" />'
     )
     from backend.tagged_fixed import on_existing_thread, sent_bubble, _thread_name
 
-    assert sent_bubble(sent, "hi miss")
+    assert sent_bubble(sent, "hi miss you look beautiful")
     # Only our just-sent line — not a prior conversation like Naomi.
-    assert not on_existing_thread(sent, "hi miss")
+    assert not on_existing_thread(sent, "hi miss you look beautiful")
     assert _thread_name(sent) == "Gaby J"
 
     st = {}
     inst = "fixed tagged message 1"
     _plan(inst, DECK, st)  # open photo (card name is Casey)
     _plan(inst, THREAD.format(t=""), st)  # type
-    a = _plan(inst, THREAD.format(t="hi miss"), st)  # send
+    a = _plan(inst, THREAD.format(t="hi miss you look beautiful"), st)  # send
     assert a["fastpath_step"] == "tagged_fixed_send"
     # Bubble appeared — old hook would have skipped; now count + Back.
     a = _plan(inst, sent, st)
@@ -335,7 +352,7 @@ def test_name_comes_from_opened_thread_not_stack():
     _plan(inst, DECK, st)
     assert st["tagged_fixed"]["name"] == "Casey"
     a = _plan(inst, thread, st)
-    assert a["action"] == "type" and a["text"] == "hi miss"
+    assert a["action"] == "type" and a["text"] == "hi miss you look beautiful"
     assert st["tagged_fixed"]["name"] == "Gaby J"
 
 
@@ -343,7 +360,7 @@ def test_already_sent_bubble_does_not_remessage():
     """A chat that already has tonight's line must not be sent again."""
     sent = _tree(
         '<n i="userName" t="Ana A" xy="540,140" b="[200,80][880,200]" />'
-        '<n i="tvMessageText" t="hi miss" xy="700,900" b="[400,850][1000,950]" />'
+        '<n i="tvMessageText" t="hi miss you look beautiful" xy="700,900" b="[400,850][1000,950]" />'
         '<n e="1" h="Your message" t="" c="1" i="etMessageEditText" '
         'xy="500,1320" b="[40,1270][900,1370]" />'
         '<n i="imSendMessageButton" xy="995,1320" b="[950,1270][1040,1370]" />'
@@ -390,7 +407,7 @@ def test_vision_yes_confirms_sent_bubble():
         "tagged_fixed": {
             "done": 0,
             "phase": "compose",
-            "awaiting_sent": "hi miss",
+            "awaiting_sent": "hi miss you look beautiful",
             "name": "Gaby J",
         },
         "bulk_message_new": {
@@ -402,6 +419,8 @@ def test_vision_yes_confirms_sent_bubble():
         },
     }
     # Box still has text and the tree has no bubble — vision says it sent.
-    a = _plan("fixed tagged message 1", THREAD.format(t="hi miss"), st)
+    a = _plan(
+        "fixed tagged message 1", THREAD.format(t="hi miss you look beautiful"), st
+    )
     assert a["action"] == "press_button" and a["button"] == "back"
     assert st["tagged_fixed"]["sent_this"] is True

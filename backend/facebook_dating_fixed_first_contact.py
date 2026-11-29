@@ -46,8 +46,7 @@ DAILY_CAP = 50
 PHOTO_COMMENT_TEXT = "hi miss you look beautiful"
 MESSAGE_BANK = (
     "hey how are you",
-    "hi miss",
-    "hello miss",
+    "hello pretty lady",
     "good morning",
     PHOTO_COMMENT_TEXT,
     "good evening beautiful",

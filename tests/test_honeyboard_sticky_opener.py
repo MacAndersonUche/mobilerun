@@ -176,11 +176,11 @@ def test_hinge_blind_type_reuses_stuck_text():
         "tap(937,1356) — Hinge Discover photo heart (937, 1356) to open like sheet",
     ]
     a = plan_hinge_fixed_first_contact(
-        'send 5 first contact messages on hinge "hello miss"',
+        'send 5 first contact messages on hinge "hello pretty lady"',
         tree,
         hist,
         state=st,
-        message="hello miss",
+        message="hello pretty lady",
         target=5,
     )
     assert a["action"] == "type_keys"
@@ -189,11 +189,11 @@ def test_hinge_blind_type_reuses_stuck_text():
     st["bulk_message_new"]["_bc"] = "typed"
     hist2 = hist + [f'Typed "{stuck}"']
     b = plan_hinge_fixed_first_contact(
-        'send 5 first contact messages on hinge "hello miss"',
+        'send 5 first contact messages on hinge "hello pretty lady"',
         tree,
         hist2,
         state=st,
-        message="hello miss",
+        message="hello pretty lady",
         target=5,
     )
     assert b["action"] == "tap"  # Send Like
@@ -257,7 +257,9 @@ def test_sticky_records_template_id_and_promote_to_parent():
             OpenerTemplate(
                 id="n01", text="hey how are you", bucket="any", enabled=True
             ),
-            OpenerTemplate(id="n02", text="hi miss", bucket="any", enabled=True),
+            OpenerTemplate(
+                id="n02", text="hello pretty lady", bucket="any", enabled=True
+            ),
         ],
         opener_mode="templates",
         min_active=2,

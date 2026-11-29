@@ -182,7 +182,7 @@ def test_hily_run_switches_to_finder_likes_after_message_limit():
                 "bulk_message_new": {
                     "done": 3,
                     "typed": True,
-                    "awaiting_sent": "hi miss",
+                    "awaiting_sent": "hi miss you look beautiful",
                     "send_retry": 1,
                     "_limit_x_tapped": True,
                 }
@@ -196,7 +196,7 @@ def test_hily_run_switches_to_finder_likes_after_message_limit():
         ["Opened Hily"],
         state=st,
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
     )
     assert act is not None
     assert st["hily_run"]["phase"] == "likes"

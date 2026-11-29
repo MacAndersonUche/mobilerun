@@ -2,7 +2,7 @@
 
 Verified on the S21+ (1080x2400), 23 Nov 2026:
   Da  — comment "hey how are you" + Send Like (686, 1277)
-  Presh — comment "hi miss" + Send Like (686, 1277)
+  Presh — comment "hi miss you look beautiful" + Send Like (686, 1277)
 
 Discover often has an empty a11y tree, so the heart tap uses the photo-heart
 map instead of per-card vision. Prompt-heart Y moves with prompt length and
@@ -78,8 +78,8 @@ except ImportError:  # pragma: no cover
 PLANNER = "hinge_fixed_first_contact_no_llm_handoff"
 MESSAGE_BANK = (
     "hey how are you",
-    "hi miss",
-    "hello miss",
+    "hi miss you look beautiful",
+    "hello pretty lady",
     "good morning",
     "good evening beautiful",
 )

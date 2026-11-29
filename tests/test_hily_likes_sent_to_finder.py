@@ -43,7 +43,14 @@ def test_messages_owed_stays_on_messaging_path_not_finder_likes():
             "likes": 0,
             "sent": 0,
             "phase": "message",
-            "fc": {"bulk_message_new": {"done": 0, "typed": False, "_ls_tapped": True}},
+            "fc": {
+                "bulk_message_new": {
+                    "done": 0,
+                    "typed": False,
+                    "_ls_tapped": True,
+                    "text": "hi miss you look beautiful",
+                }
+            },
         }
     }
     act = plan_hily_fixed_run(
@@ -67,7 +74,14 @@ def test_premature_likes_phase_reverts_while_messages_owed():
             "likes": 0,
             "sent": 1,
             "phase": "likes",  # wrongly set
-            "fc": {"bulk_message_new": {"done": 1, "typed": False, "_ls_tapped": True}},
+            "fc": {
+                "bulk_message_new": {
+                    "done": 1,
+                    "typed": False,
+                    "_ls_tapped": True,
+                    "text": "hi miss you look beautiful",
+                }
+            },
         }
     }
     act = plan_hily_fixed_run(
@@ -76,7 +90,7 @@ def test_premature_likes_phase_reverts_while_messages_owed():
         ["Opened Hily"],
         state=st,
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
     )
     assert st["hily_run"]["phase"] == "message"
     assert act["fastpath_step"] == "hily_fixed_fc_open_request"
@@ -92,7 +106,7 @@ def test_after_message_limit_leaves_likes_sent_for_finder_never_back():
                 "bulk_message_new": {
                     "done": 3,
                     "typed": True,
-                    "awaiting_sent": "hi miss",
+                    "awaiting_sent": "hi miss you look beautiful",
                     "send_retry": 1,
                     "_limit_x_tapped": True,
                 }
@@ -106,7 +120,7 @@ def test_after_message_limit_leaves_likes_sent_for_finder_never_back():
         ["Opened Hily", "tap X"],
         state=st,
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
     )
     assert st["hily_run"]["phase"] == "likes"
     assert st["hily_run"].get("messages_complete") is True
@@ -120,7 +134,7 @@ def test_after_message_limit_leaves_likes_sent_for_finder_never_back():
             ["Opened Hily", "message limit"],
             state=st,
             dry_run=False,
-            message="hi miss",
+            message="hi miss you look beautiful",
         )
         acts.append(a)
         assert a.get("button") != "back"

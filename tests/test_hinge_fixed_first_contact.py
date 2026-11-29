@@ -31,16 +31,25 @@ def test_parse_first_contact_uses_message_bank():
 
 
 def test_parse_first_contact_respects_quoted_bank_line():
-    g = parse_bulk_goal('send 2 first-contact messages "hi miss" on Hinge')
+    g = parse_bulk_goal(
+        'send 2 first-contact messages "hi miss you look beautiful" on Hinge'
+    )
     assert g is not None
-    assert g["message"] == "hi miss"
+    assert g["message"] == "hi miss you look beautiful"
     assert g["count"] == 2
     assert g["app"] == "hinge"
 
 
 def test_live_empty_discover_taps_photo_heart_not_vision():
     tree = (FIX / "hinge_empty_tree.xml").read_text(encoding="utf-8")
-    st = {"bulk_message_new": {"done": 0, "typed": False, "_opened_discover": True}}
+    st = {
+        "bulk_message_new": {
+            "done": 0,
+            "typed": False,
+            "_opened_discover": True,
+            "text": "hi miss you look beautiful",
+        }
+    }
     # First cycle after the Discover tab tap: wait once for the deck to
     # load (25 Nov 2026: the live run tapped the heart straight into a
     # still-loading screen).
@@ -80,7 +89,14 @@ def test_photo_heart_ladder_tries_each_position_once_then_fails():
     # the open panel). One heart tap, wait, focus the box under the heart,
     # then stop honestly — never the same heart tap repeated.
     tree = (FIX / "hinge_empty_tree.xml").read_text(encoding="utf-8")
-    st = {"bulk_message_new": {"done": 0, "typed": False, "_opened_discover": True}}
+    st = {
+        "bulk_message_new": {
+            "done": 0,
+            "typed": False,
+            "_opened_discover": True,
+            "text": "hi miss you look beautiful",
+        }
+    }
     hist = ["Opened Hinge", "tap(110,2195) — Open Hinge Discover tab (nav xy)"]
     acts = []
     for _ in range(7):
@@ -111,7 +127,14 @@ def test_heart_ladder_resets_when_sheet_opens():
     # One heart tap, then the sheet appears: the planner types the comment
     # (never fails) and the ladder resets for the next profile.
     tree = (FIX / "hinge_empty_tree.xml").read_text(encoding="utf-8")
-    st = {"bulk_message_new": {"done": 0, "typed": False, "_opened_discover": True}}
+    st = {
+        "bulk_message_new": {
+            "done": 0,
+            "typed": False,
+            "_opened_discover": True,
+            "text": "hi miss you look beautiful",
+        }
+    }
     hist = ["Opened Hinge", "tap(110,2195) — Open Hinge Discover tab (nav xy)"]
     plan_bulk_bench(
         "send 2 first contact messages on Hinge",
@@ -139,7 +162,7 @@ def test_heart_ladder_resets_when_sheet_opens():
         state=st,
         package="co.hinge.app",
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
         target=2,
     )
     assert act2 is not None
@@ -152,7 +175,7 @@ def test_likes_you_discover_tab_fails_after_three_misses():
         'n text="Likes You" n text="Boost" n text="Upgrade to HingeX" '
         'package="co.hinge.app"'
     )
-    st = {"bulk_message_new": {"done": 0}}
+    st = {"bulk_message_new": {"done": 0, "text": "hi miss you look beautiful"}}
     acts = [
         plan_hinge_fixed_first_contact(
             "send 2 first contact messages on Hinge",
@@ -179,7 +202,9 @@ def test_dry_empty_discover_does_not_tap_or_type():
         "send 2 first contact messages on Hinge",
         tree,
         ["Opened Hinge"],
-        state={},
+        state={
+            "bulk_message_new": {"done": 0, "text": MESSAGE_BANK[0]},
+        },
         package="co.hinge.app",
         dry_run=True,
     )
@@ -195,7 +220,13 @@ def test_dry_empty_discover_does_not_tap_or_type():
 
 def test_like_sheet_types_then_send_like_not_rose():
     tree = (FIX / "hinge_like_sheet.xml").read_text(encoding="utf-8")
-    st = {"bulk_message_new": {"done": 0, "typed": False}}
+    st = {
+        "bulk_message_new": {
+            "done": 0,
+            "typed": False,
+            "text": "hi miss you look beautiful",
+        }
+    }
     act = plan_hinge_fixed_first_contact(
         "send 2 first contact messages on Hinge",
         tree,
@@ -203,12 +234,12 @@ def test_like_sheet_types_then_send_like_not_rose():
         state=st,
         package="co.hinge.app",
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
         target=2,
     )
     assert act is not None
     assert act.get("action") == "type"
-    assert act.get("text") == "hi miss"
+    assert act.get("text") == "hi miss you look beautiful"
     # Discover typing is a paste (one commit), never chunked human-paced.
     assert act.get("humanize") is False
 
@@ -221,7 +252,7 @@ def test_like_sheet_types_then_send_like_not_rose():
         state=st,
         package="co.hinge.app",
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
         target=2,
     )
     assert act_empty is not None
@@ -237,7 +268,7 @@ def test_like_sheet_types_then_send_like_not_rose():
         state=st,
         package="co.hinge.app",
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
         target=2,
     )
     assert act2 is not None
@@ -261,7 +292,7 @@ def test_likes_you_goes_to_discover_not_boost():
         "send 2 first contact messages on Hinge",
         tree,
         ["Opened Hinge"],
-        state={"bulk_message_new": {"done": 0}},
+        state={"bulk_message_new": {"done": 0, "text": "hi miss you look beautiful"}},
         dry_run=False,
         message="hey how are you",
         target=2,
@@ -283,7 +314,7 @@ def test_send_like_coords_are_not_rose():
 def _rose_tree(typed: bool = True, anyway: bool = True) -> str:
     tree = (FIX / "hinge_rose_popup.xml").read_text(encoding="utf-8")
     if not typed:
-        tree = tree.replace('t="hi miss" e="1"', 't="" e="1"')
+        tree = tree.replace('t="hi miss you look beautiful" e="1"', 't="" e="1"')
     if not anyway:
         tree = "\n".join(
             line for line in tree.splitlines() if "Send Like anyway" not in line
@@ -296,7 +327,14 @@ def test_rose_popup_after_send_taps_anyway_without_recount():
     # "Send Like anyway" confirms it as a free like — never "Send a Rose",
     # and the send is NOT counted a second time.
     tree = _rose_tree(typed=True)
-    st = {"bulk_message_new": {"done": 1, "typed": False, "just_sent": True}}
+    st = {
+        "bulk_message_new": {
+            "done": 1,
+            "typed": False,
+            "just_sent": True,
+            "text": "hi miss you look beautiful",
+        }
+    }
     act = plan_hinge_fixed_first_contact(
         "send 2 first contact messages on Hinge",
         tree,
@@ -304,7 +342,7 @@ def test_rose_popup_after_send_taps_anyway_without_recount():
         state=st,
         package="co.hinge.app",
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
         target=2,
     )
     assert act is not None
@@ -318,7 +356,13 @@ def test_rose_popup_after_send_taps_anyway_without_recount():
 def test_rose_popup_with_verified_comment_sends_via_anyway():
     # The comment is verified in the box: the anyway tap IS the send.
     tree = _rose_tree(typed=True)
-    st = {"bulk_message_new": {"done": 0, "typed": True}}
+    st = {
+        "bulk_message_new": {
+            "done": 0,
+            "typed": True,
+            "text": "hi miss you look beautiful",
+        }
+    }
     act = plan_hinge_fixed_first_contact(
         "send 2 first contact messages on Hinge",
         tree,
@@ -326,7 +370,7 @@ def test_rose_popup_with_verified_comment_sends_via_anyway():
         state=st,
         package="co.hinge.app",
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
         target=2,
     )
     assert act is not None
@@ -341,7 +385,13 @@ def test_rose_popup_before_typing_backs_out_not_bare_like():
     # Popup before the comment was typed: Back to the sheet and type
     # first — never send a bare like, never tap Rose.
     tree = _rose_tree(typed=False)
-    st = {"bulk_message_new": {"done": 0, "typed": False}}
+    st = {
+        "bulk_message_new": {
+            "done": 0,
+            "typed": False,
+            "text": "hi miss you look beautiful",
+        }
+    }
     act = plan_hinge_fixed_first_contact(
         "send 2 first contact messages on Hinge",
         tree,
@@ -349,7 +399,7 @@ def test_rose_popup_before_typing_backs_out_not_bare_like():
         state=st,
         package="co.hinge.app",
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
         target=2,
     )
     assert act is not None
@@ -364,7 +414,13 @@ def test_rose_popup_without_anyway_node_backs_out_never_map():
     # coords sit between the Rose button and the anyway link on this
     # sheet, so guessing them could tap Rose.
     tree = _rose_tree(typed=True, anyway=False)
-    st = {"bulk_message_new": {"done": 0, "typed": True}}
+    st = {
+        "bulk_message_new": {
+            "done": 0,
+            "typed": True,
+            "text": "hi miss you look beautiful",
+        }
+    }
     act = plan_hinge_fixed_first_contact(
         "send 2 first contact messages on Hinge",
         tree,
@@ -372,7 +428,7 @@ def test_rose_popup_without_anyway_node_backs_out_never_map():
         state=st,
         package="co.hinge.app",
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
         target=2,
     )
     assert act is not None
@@ -390,6 +446,8 @@ def _blind_sheet_state(**extra):
         "_deck_seen": True,
         "awaiting_sheet": True,
         "heart_tries": 1,
+        # Stick the under-test line — live runs pick from the opener library.
+        "text": "hi miss you look beautiful",
     }
     bulk.update(extra)
     return {"bulk_message_new": bulk}
@@ -417,7 +475,7 @@ def test_blind_sheet_after_heart_tap_never_retaps_heart():
             state=st,
             package="co.hinge.app",
             dry_run=False,
-            message="hi miss",
+            message="hi miss you look beautiful",
             target=2,
         )
         for _ in range(4)
@@ -455,7 +513,7 @@ def test_blind_sheet_then_box_appears_types_verified():
         state=st,
         package="co.hinge.app",
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
         target=2,
     )
     assert act["action"] == "wait"
@@ -466,7 +524,7 @@ def test_blind_sheet_then_box_appears_types_verified():
         state=st,
         package="co.hinge.app",
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
         target=2,
     )
     assert act["action"] == "tap"
@@ -478,12 +536,12 @@ def test_blind_sheet_then_box_appears_types_verified():
         state=st,
         package="co.hinge.app",
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
         target=2,
     )
     assert act is not None
     assert act.get("action") == "type"
-    assert act.get("text") == "hi miss"
+    assert act.get("text") == "hi miss you look beautiful"
     assert act.get("humanize") is False  # paste, one commit
     assert st["bulk_message_new"]["done"] == 0
 
@@ -498,7 +556,7 @@ _SPARSE_SHEET_TREE = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
 """
 
 _SPARSE_SHEET_TYPED_TREE = _SPARSE_SHEET_TREE.replace(
-    'h="Add a comment" />', 't="hi miss" h="Add a comment" />'
+    'h="Add a comment" />', 't="hi miss you look beautiful" h="Add a comment" />'
 )
 
 
@@ -514,12 +572,12 @@ def test_sparse_sheet_editable_only_still_types():
         state=st,
         package="co.hinge.app",
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
         target=2,
     )
     assert act is not None
     assert act.get("action") == "type"
-    assert act.get("text") == "hi miss"
+    assert act.get("text") == "hi miss you look beautiful"
     assert act.get("humanize") is False
     assert st["bulk_message_new"]["done"] == 0
 
@@ -535,7 +593,7 @@ def test_sparse_sheet_verified_text_sends_like_via_map():
         state=st,
         package="co.hinge.app",
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
         target=2,
     )
     assert act is not None
@@ -560,7 +618,7 @@ def test_next_card_wait_after_send_before_next_heart():
         state=st,
         package="co.hinge.app",
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
         target=2,
     )
     assert act is not None
@@ -576,7 +634,7 @@ def test_next_card_wait_after_send_before_next_heart():
         state=st,
         package="co.hinge.app",
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
         target=2,
     )
     assert act is not None
@@ -591,7 +649,7 @@ def test_next_card_wait_after_send_before_next_heart():
         state=st,
         package="co.hinge.app",
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
         target=2,
     )
     assert act is not None
@@ -603,7 +661,14 @@ def test_heart_ladder_rungs_have_distinct_decision_keys():
     # The 08:50 live run died on "same step x3 (tap:937,1356|...)". The
     # blind-tree path must never emit the same heart tap twice.
     tree = (FIX / "hinge_empty_tree.xml").read_text(encoding="utf-8")
-    st = {"bulk_message_new": {"done": 0, "typed": False, "_opened_discover": True}}
+    st = {
+        "bulk_message_new": {
+            "done": 0,
+            "typed": False,
+            "_opened_discover": True,
+            "text": "hi miss you look beautiful",
+        }
+    }
     hist = ["Opened Hinge", "tap(110,2195) — Open Hinge Discover tab (nav xy)"]
     acts = []
     for _ in range(7):

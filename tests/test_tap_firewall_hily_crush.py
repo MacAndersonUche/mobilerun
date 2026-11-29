@@ -82,16 +82,18 @@ def test_quoted_text_excludes_bank_lines():
     from backend.message_text_guard import allowed_message_texts, enforce_message_text
 
     job = {"message_bank": ["hey there", "what's up"]}
-    allowed = allowed_message_texts('message "hello miss" to 3 new profiles', job=job)
-    assert allowed == ["hello miss"]
+    allowed = allowed_message_texts(
+        'message "hello pretty lady" to 3 new profiles', job=job
+    )
+    assert allowed == ["hello pretty lady"]
     out = enforce_message_text(
         {"action": "type", "text": "hey there", "reason": "Type message"},
-        'message "hello miss" to 3 new profiles',
+        'message "hello pretty lady" to 3 new profiles',
         job=job,
     )
     # Forced to user quoted text — not bank
     assert out["action"] == "type"
-    assert out["text"] == "hello miss"
+    assert out["text"] == "hello pretty lady"
 
 
 def test_invisible_nodes_excluded_from_resolve():

@@ -62,7 +62,12 @@ except ImportError:  # pragma: no cover
 PLANNER = "fixed_like_run"
 MAX_RECOVER = 8
 MAX_SAME_CARD = 3
-BANK = ("hey how are you", "hi miss", "hello miss", "good morning")
+BANK = (
+    "hey how are you",
+    "hi miss you look beautiful",
+    "hello pretty lady",
+    "good morning",
+)
 
 APPS: Dict[str, Dict[str, Any]] = {
     "boo": {"pkg": "enterprises.dating.boo", "name": "Boo"},
