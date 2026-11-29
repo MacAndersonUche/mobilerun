@@ -7009,6 +7009,23 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
                 state["last_tap_key"] = None
                 state["last_tree_fp"] = None
                 state["force_vision_once"] = True
+                # Yubo Direct: planner sets phase=awaiting_sent before the
+                # up-arrow tap runs. Soft-recover used to leave that phase
+                # set with no send recorded (task_8816986a7b6fe90a gaps at
+                # n=3/13/23 → wait_sent×3 → skip). Roll back so the next
+                # tick re-emits yubo_card_send while text is still in the box.
+                fp_soft = str(
+                    action.get("fastpath_step") or action.get("_fastpath_step") or ""
+                ).lower()
+                if fp_soft in ("yubo_card_send", "yubo_card_send_retry"):
+                    yc_soft = state.get("yubo_card")
+                    if (
+                        isinstance(yc_soft, dict)
+                        and yc_soft.get("phase") == "awaiting_sent"
+                    ):
+                        yc_soft["phase"] = "open"
+                        yc_soft["waits"] = 0
+                        state["yubo_card"] = yc_soft
                 # Remember skipped upsell so planners pick next chat row
                 skipped = list(state.get("skipped_tap_labels") or [])
                 lab = str(
