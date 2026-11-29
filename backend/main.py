@@ -3867,6 +3867,48 @@ async def run_dating_workflow_now(
     return out
 
 
+@app.post("/api/dating/workflows/{workflow_id}/resume")
+async def resume_dating_workflow(
+    workflow_id: str, auth: Optional[dict] = Depends(optional_verify_token)
+):
+    """Resume the failed app in the workflow's latest failed session."""
+    ds = _sched_mod()
+    try:
+        res = ds.resume_failed(workflow_id)
+    except ds.ScheduleError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if res.get("job_id"):
+        try:
+            _kick_job(str(res["job_id"]))
+        except Exception:
+            pass
+        try:
+            from storage import get_job
+        except ImportError:
+            from backend.storage import get_job  # type: ignore
+        try:
+            job = get_job(str(res["job_id"]))
+        except Exception:
+            job = None
+        if job:
+            dating_mode_state["running"] = True
+            dating_mode_state["paused"] = False
+            dating_mode_state["job_id"] = job.get("job_id")
+            dating_mode_state["current_app"] = job.get("dating_app") or (
+                job.get("state") or {}
+            ).get("current_app")
+            try:
+                _save_dating_runtime(auth)
+            except Exception:
+                pass
+    out = {"status": res.get("result") or "ok", **res}
+    if res.get("pending"):
+        out["pending"] = True
+    if res.get("skipped"):
+        out["skipped"] = True
+    return out
+
+
 @app.get("/api/dating/run-counts")
 async def get_run_counts(auth: Optional[dict] = Depends(optional_verify_token)):
     """Per-app per-run numbers shown on each dating app card."""
