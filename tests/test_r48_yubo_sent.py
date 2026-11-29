@@ -47,12 +47,21 @@ def test_real_direct_sheet_is_direct_not_blast_and_types():
 
 
 def test_five_cards_five_counted_no_waits():
+    """Count requires Message-sent confirmation, not deck-only after type."""
+    from pathlib import Path
+
+    sent = (
+        Path(__file__).parent / "fixtures" / "dm" / "yubo_card_sent_r46.xml"
+    ).read_text(encoding="utf-8")
     st: dict = {}
     seq = []
     for i in range(5):
         card = DECK if i % 2 == 0 else DECK2
         nxt = DECK2 if i % 2 == 0 else DECK
-        seq += [card, REAL_DIRECT, TYPED, card, nxt]
+        # Direct → type → send → Message sent toast → deck/next
+        seq += [card, REAL_DIRECT, TYPED, sent, nxt]
+    # Extra deck tick after the last swipe so cap→done can fire.
+    seq.append(DECK)
     acts = [_p(t, st) for t in seq]
     steps = [a["fastpath_step"] for a in acts]
     assert "yubo_card_wait_sent" not in steps
