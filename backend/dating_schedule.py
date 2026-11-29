@@ -26,6 +26,7 @@ never auto-fire.
 
 from __future__ import annotations
 
+import copy
 import logging
 import re
 import secrets
@@ -1077,6 +1078,80 @@ def queue_workflow_job(
     return res
 
 
+def _resume_state_from_failed_job(job: Dict[str, Any], now: int) -> Dict[str, Any]:
+    """Carry app-specific progress forward, but reset generic worker runtime."""
+    st = copy.deepcopy(job.get("state") if isinstance(job.get("state"), dict) else {})
+    if not isinstance(st, dict):
+        st = {}
+    st["steps"] = 0
+    st["last_progress_at"] = now
+    st["last_ui_progress_at"] = now
+    st["offline_streak"] = 0
+    st.pop("cancelled", None)
+    st.pop("goal_met", None)
+    st.pop("goal_satisfied", None)
+    st.pop("goal_result", None)
+    st.pop("job_busy_sent", None)
+    st.pop("job_cleanup_done", None)
+    st.pop("recovery_tried", None)
+    st.pop("job_busy_ended", None)
+    return st
+
+
+def _build_resume_job(
+    workflow: Dict[str, Any], failed_job: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Fresh queued job that resumes the failed app with preserved app state."""
+    pkg = str(
+        failed_job.get("dating_app")
+        or ((failed_job.get("state") or {}).get("current_app"))
+        or ""
+    )
+    if pkg not in RUN_APPS:
+        raise ScheduleError("failed workflow app cannot be resumed")
+    queue = [pkg] + [q for q in (failed_job.get("run_queue") or []) if q]
+    now = int(time.time())
+    prev_lib = failed_job.get("opener_library")
+    if not isinstance(prev_lib, dict):
+        st = (
+            failed_job.get("state") if isinstance(failed_job.get("state"), dict) else {}
+        )
+        prev_lib = st.get("opener_library") if isinstance(st, dict) else None
+    resumed = build_job(
+        device_id=str(failed_job.get("device_id") or workflow.get("device_id") or ""),
+        queue=queue,
+        count=int(failed_job.get("run_count") or 0) or None,
+        dry_run=bool(failed_job.get("dry_run")),
+        speed_preset=str(failed_job.get("speed_preset") or "balanced"),
+        counts=(
+            failed_job.get("run_counts")
+            if isinstance(failed_job.get("run_counts"), dict)
+            else None
+        ),
+        modes=(
+            failed_job.get("run_modes")
+            if isinstance(failed_job.get("run_modes"), dict)
+            else None
+        ),
+        like_caps=(
+            failed_job.get("run_like_caps")
+            if isinstance(failed_job.get("run_like_caps"), dict)
+            else None
+        ),
+        user_id=str(failed_job.get("user_id") or failed_job.get("owner") or "").strip()
+        or None,
+        owner=str(failed_job.get("owner") or failed_job.get("user_id") or "").strip()
+        or None,
+        opener_library=prev_lib if isinstance(prev_lib, dict) else None,
+    )
+    resumed["state"] = _resume_state_from_failed_job(failed_job, now)
+    resumed["resumed_from_job_id"] = failed_job.get("job_id")
+    resumed["resumed_from_session_id"] = _session_key(failed_job)
+    session_id = str(resumed.get("run_id") or resumed["job_id"])
+    stamp_workflow_job(resumed, workflow, session_id)
+    return resumed
+
+
 def _apply_queue_result(s: Dict[str, Any], res: Dict[str, Any], *, prefix: str) -> None:
     """Update workflow row from a queue_workflow_job result."""
     if res.get("pending"):
@@ -1127,6 +1202,86 @@ def run_now(
         _apply_queue_result(s, res, prefix="run now: ")
         if s.get("run_mode") == RUN_MODE_ONCE and res.get("result") == "queued":
             s["enabled"] = False
+        save(schedules)
+        return res
+    raise ScheduleError("workflow not found")
+
+
+def resume_failed(
+    workflow_id: str,
+    *,
+    load: Optional[Callable[[], List[Dict[str, Any]]]] = None,
+    save: Optional[Callable[[List[Dict[str, Any]]], None]] = None,
+    recent_jobs: Optional[Callable[[], List[Dict[str, Any]]]] = None,
+    put_job: Optional[Callable[[Dict[str, Any]], None]] = None,
+    reachable: Optional[Callable[[str], bool]] = None,
+) -> Dict[str, Any]:
+    """Resume the failed app in the latest workflow session."""
+    load = load or load_all
+    save = save or save_all
+    schedules = load()
+    for s in schedules:
+        if s.get("id") != workflow_id:
+            continue
+        st = _storage() if (recent_jobs is None or put_job is None) else None
+        recent_jobs = recent_jobs or (lambda: st.list_recent_jobs(limit=80))
+        put_job = put_job or st.put_job
+        if reachable is None:
+            try:
+                from device_push import device_is_reachable as reachable  # type: ignore
+            except ImportError:  # pragma: no cover
+                try:
+                    from backend.device_push import device_is_reachable as reachable  # type: ignore
+                except ImportError:
+                    reachable = lambda _d: True  # noqa: E731
+        did = str(s.get("device_id") or "")
+        active = run_active(did, recent_jobs())
+        if active:
+            res = {
+                "id": s.get("id"),
+                "result": f"queued: waiting for active run to finish ({active})",
+                "pending": True,
+                "active_job_id": active,
+            }
+            _apply_queue_result(s, res, prefix="resume: ")
+            save(schedules)
+            return res
+        if not reachable(did):
+            res = {
+                "id": s.get("id"),
+                "result": "skipped: phone offline",
+                "skipped": True,
+            }
+            _apply_queue_result(s, res, prefix="resume: ")
+            save(schedules)
+            return res
+        jobs = recent_jobs()
+        sid = latest_session_id(s, jobs)
+        if not sid:
+            raise ScheduleError("workflow has no session to resume")
+        children = session_jobs(sid, jobs)
+        failed_job = next(
+            (
+                j
+                for j in reversed(children)
+                if str(j.get("status") or "").lower()
+                in ("failed", "stopped", "cancelled")
+            ),
+            None,
+        )
+        if not failed_job:
+            raise ScheduleError("latest workflow session is not resumable")
+        resumed = _build_resume_job(s, failed_job)
+        put_job(resumed)
+        res = {
+            "id": s.get("id"),
+            "result": "queued",
+            "job_id": resumed["job_id"],
+            "session_id": resumed["workflow_session_id"],
+            "workflow_name": resumed.get("workflow_name"),
+            "resumed_from_job_id": failed_job.get("job_id"),
+        }
+        _apply_queue_result(s, res, prefix="resume: ")
         save(schedules)
         return res
     raise ScheduleError("workflow not found")

@@ -316,6 +316,109 @@ def test_run_now_queues_when_active_instead_of_silent_skip():
     assert "waiting" in (store[0].get("last_result") or "")
 
 
+def test_resume_failed_requeues_failed_app_with_state_and_remaining_queue():
+    s = _sch(
+        name="Resume test",
+        items=[
+            {"app": "com.taggedapp", "runs": 1, "count": 20, "mode": "message"},
+            {"app": "co.yellw.yellowapp", "runs": 1, "count": 10},
+        ],
+    )
+    sid = "wf_resume_old"
+    s["last_session_id"] = sid
+    store = [s]
+    failed = {
+        "job_id": "task_failed_tagged",
+        "run_id": sid,
+        "workflow_session_id": sid,
+        "workflow_id": s["id"],
+        "schedule_id": s["id"],
+        "workflow_name": s["name"],
+        "status": "failed",
+        "device_id": s["device_id"],
+        "dating_run": True,
+        "dating_app": "com.taggedapp",
+        "instruction": "fixed tagged message 20",
+        "run_count": 20,
+        "run_counts": {"com.taggedapp": 20, "co.yellw.yellowapp": 10},
+        "run_modes": {"com.taggedapp": "message"},
+        "run_queue": ["co.yellw.yellowapp"],
+        "state": {
+            "steps": 87,
+            "history": ["sent 13", "fail: still in the box"],
+            "last_progress_at": 10,
+            "last_ui_progress_at": 10,
+            "tagged_fixed": {"done": 13, "mode": "message"},
+            "opener_library": {
+                "version": 1,
+                "opener_mode": "templates",
+                "templates": [{"id": "t1", "text": "hi", "enabled": True}],
+            },
+        },
+        "opener_library": {
+            "version": 1,
+            "opener_mode": "templates",
+            "templates": [{"id": "t1", "text": "hi", "enabled": True}],
+        },
+    }
+    put = []
+
+    def save(rows):
+        store[:] = rows
+
+    res = ds.resume_failed(
+        s["id"],
+        load=lambda: store,
+        save=save,
+        recent_jobs=lambda: [failed],
+        put_job=put.append,
+        reachable=lambda _d: True,
+    )
+    assert res["result"] == "queued" and put
+    resumed = put[0]
+    assert resumed["dating_app"] == "com.taggedapp"
+    assert resumed["run_queue"] == ["co.yellw.yellowapp"]
+    assert resumed["workflow_id"] == s["id"]
+    assert resumed["resumed_from_job_id"] == "task_failed_tagged"
+    assert resumed["state"]["tagged_fixed"]["done"] == 13
+    assert resumed["state"]["steps"] == 0
+    assert resumed["state"]["history"][-1] == "fail: still in the box"
+    assert store[0]["last_session_id"] == resumed["workflow_session_id"]
+    assert resumed["workflow_session_id"] != sid
+
+
+def test_resume_failed_marks_pending_when_other_run_active():
+    s = _sch(name="Resume queued")
+    sid = "wf_resume_busy"
+    s["last_session_id"] = sid
+    store = [s]
+    failed = {
+        "job_id": "task_failed_bumble",
+        "run_id": sid,
+        "workflow_session_id": sid,
+        "workflow_id": s["id"],
+        "status": "failed",
+        "device_id": s["device_id"],
+        "dating_run": True,
+        "dating_app": "com.bumble.app",
+        "run_queue": [],
+        "state": {"steps": 3},
+    }
+    res = ds.resume_failed(
+        s["id"],
+        load=lambda: store,
+        save=lambda rows: store.__setitem__(slice(None), rows),
+        recent_jobs=lambda: [
+            failed,
+            {"job_id": "task_live", "status": "running", "device_id": s["device_id"]},
+        ],
+        put_job=lambda _j: pytest.fail("resume should not queue while active"),
+        reachable=lambda _d: True,
+    )
+    assert res.get("pending") is True
+    assert store[0]["pending_run"] is True
+
+
 def test_fire_due_drains_pending_when_phone_free():
     s = _sch(name="Free Apps")
     s["pending_run"] = True

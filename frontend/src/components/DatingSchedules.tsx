@@ -214,6 +214,45 @@ export default function DatingSchedules(props: Props) {
     }
   };
 
+  const resumeFailed = async (s: DatingSchedule) => {
+    if (!s.id) return;
+    setBusy(true);
+    setErr(null);
+    setNotice(null);
+    try {
+      const r = await axios.post(
+        `${url}/${s.id}/resume`,
+        {},
+        { headers: authHeaders() }
+      );
+      const status = String(r.data?.status || r.data?.result || '');
+      if (r.data?.pending || /waiting for active run/i.test(status)) {
+        setNotice(
+          `Resume queued. Waiting for the active run (${r.data?.active_job_id || 'on this phone'}) to finish.`
+        );
+      } else if (r.data?.skipped || /^skipped:/i.test(status)) {
+        setNotice(
+          status.startsWith('skipped:')
+            ? `Resume skipped: ${status.replace(/^skipped:\s*/i, '')}`
+            : `Resume skipped: ${status || 'resume could not start'}`
+        );
+      } else if (status === 'queued' || r.data?.job_id) {
+        setNotice('Resume started.');
+      } else if (status) {
+        setNotice(`Resume: ${status}`);
+      }
+      await load();
+    } catch (e) {
+      setErr(
+        axios.isAxiosError(e)
+          ? String(e.response?.data?.detail || e.message)
+          : 'Could not resume workflow'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const validateItems = (src: DatingSchedule) => {
     const errs: string[] = [];
     const items = src.items.map((i) => {
@@ -711,6 +750,20 @@ export default function DatingSchedules(props: Props) {
             })()}
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {['failed', 'stopped', 'cancelled'].includes(
+              String(s.live?.status || '').toLowerCase()
+            ) ? (
+              <button
+                type="button"
+                title="Resume run"
+                disabled={busy}
+                className="tap-target inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2 py-1 text-xs text-white hover:bg-amber-500 disabled:opacity-50"
+                data-testid={`workflow-resume-${s.id}`}
+                onClick={() => resumeFailed(s)}
+              >
+                <Play size={12} /> Resume run
+              </button>
+            ) : null}
             <button
               type="button"
               title="Run now"
