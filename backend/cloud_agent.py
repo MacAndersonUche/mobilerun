@@ -6154,6 +6154,14 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
             action.get("fastpath_step") or ""
         ).endswith("_fixed_like_swipe"):
             pending_tap = None
+        # Yubo Direct up-arrow may re-tap the same XY (send → send_retry).
+        # Loop-guard vision closed the sheet on task_5b248fbf #38–#39 and
+        # must not run before the planner's own awaiting_sent / skip path.
+        _fp_step = str(
+            action.get("fastpath_step") or action.get("_fastpath_step") or ""
+        )
+        if _fp_step in ("yubo_card_send", "yubo_card_send_retry"):
+            pending_tap = None
         if (
             kind in ("tap", "swipe")
             and pending_tap

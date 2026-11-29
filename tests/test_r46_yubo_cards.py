@@ -57,8 +57,8 @@ def test_detectors():
     assert not sent_seen(TYPED, "hey how are you")  # text in the box doesn't count
 
 
-def test_direct_then_types_without_focus_step():
-    """Last-good path (task_dab6f415fef4c7b5 on 6f9092ab): Direct → Typed."""
+def test_direct_then_types_with_composer_focus_and_paste():
+    """Direct → type: focus EditText + paste (Portal IME; apostrophe-safe)."""
     st: dict = {}
     _p(DECK, st)
     a = _p(DIRECT, st)
@@ -66,7 +66,8 @@ def test_direct_then_types_without_focus_step():
         a = _p(DIRECT, st)
     assert a["fastpath_step"] == "yubo_card_type"
     assert a["text"] == "hey how are you" and a.get("clear") is True
-    assert a.get("x") is None and a.get("y") is None
+    assert a.get("humanize") is False
+    assert a.get("x") is not None and a.get("y") is not None
 
 
 def test_full_card_cycle_two_messages():
@@ -186,11 +187,12 @@ def test_type_never_lands_after_retries_skips_card():
     if a["fastpath_step"] == "yubo_card_select_direct":
         a = _p(DIRECT, st)
     assert a["fastpath_step"] == "yubo_card_type"
-    # 00:41 baseline: omit humanize so cloud defaults to True (chunked IME).
-    assert "humanize" not in a
+    # Portal IME: always paste (humanize=False) so apostrophe templates land.
+    assert a.get("humanize") is False
     assert st["yubo_card"]["typed_n"] == 1
     a = _p(DIRECT, st)
     assert a["fastpath_step"] == "yubo_card_type"
+    assert a.get("humanize") is False
     assert st["yubo_card"]["typed_n"] == 2
     a = _p(DIRECT, st)
     assert a["fastpath_step"] == "yubo_card_skip_current"
@@ -198,8 +200,8 @@ def test_type_never_lands_after_retries_skips_card():
     assert st["yubo_card"]["sent"] == 0
 
 
-def test_partial_composer_retypes_like_0041_then_skips():
-    """00:41: partial box → clear+retype (no wait_typed); then skip-once."""
+def test_partial_composer_waits_then_retypes_then_skips():
+    """Prefix in box → wait (no clear); after waits, retype; then skip-once."""
     from backend.yubo_card_first_contact import plan_yubo_card_first_contact
 
     partial = TYPED.replace("hey how are you", "hey how are")
@@ -209,7 +211,7 @@ def test_partial_composer_retypes_like_0041_then_skips():
     if a["fastpath_step"] == "yubo_card_select_direct":
         a = _p(DIRECT, st)
     assert a["fastpath_step"] == "yubo_card_type"
-    # Partial ≠ full → second type attempt (typed_n=2), not wait_typed.
+    # Proper prefix → wait, do not clear mid-land.
     a = plan_yubo_card_first_contact(
         INSTR,
         partial,
@@ -218,13 +220,28 @@ def test_partial_composer_retypes_like_0041_then_skips():
         message="hey how are you",
         target=2,
     )
+    assert a["fastpath_step"] == "yubo_card_wait_type_land"
+    assert a["action"] == "wait"
+    # Exhaust prefix waits → clear+retype (paste).
+    for _ in range(3):
+        a = plan_yubo_card_first_contact(
+            INSTR,
+            partial,
+            [],
+            state=st,
+            message="hey how are you",
+            target=2,
+        )
+        if a["fastpath_step"] == "yubo_card_type":
+            break
     assert a["fastpath_step"] == "yubo_card_type"
     assert a.get("clear") is True
-    assert "humanize" not in a
-    # Still partial after typed_n budget → skip, not send.
+    assert a.get("humanize") is False
+    # Empty box after typed_n=2 (not a prefix) → skip, not send.
+    assert st["yubo_card"]["typed_n"] == 2
     a = plan_yubo_card_first_contact(
         INSTR,
-        partial,
+        DIRECT,
         [],
         state=st,
         message="hey how are you",

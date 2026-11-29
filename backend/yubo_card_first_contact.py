@@ -45,6 +45,7 @@ try:
     )
     from messaging_skip_fallback import note_contact_skip
     from yubo_fixed_first_contact import (
+        _composer,
         _on_paywall,
         _send_right_of_composer,
         allowed_message,
@@ -62,6 +63,7 @@ except ImportError:  # pragma: no cover
     )
     from backend.messaging_skip_fallback import note_contact_skip  # type: ignore
     from backend.yubo_fixed_first_contact import (  # type: ignore
+        _composer,
         _on_paywall,
         _send_right_of_composer,
         allowed_message,
@@ -85,6 +87,67 @@ MAX_SENT_WAITS = 3
 MAX_DIRECT_TRIES = 3
 MAX_RECOVER = 8
 _SENT_RE = re.compile(r"\b(?:message|chat|reaction)?\s*sent\b", re.I)
+# Straight + curly single/double quotes — Portal IME humanize chunking mangles
+# letters around these (Mac: "how's"→"hoes", "evening's"→"evenings"; earlier
+# "…evenings treat"). Normalize to ASCII before input_text; meaning unchanged.
+_QUOTE_RE = re.compile(r"['\u2018\u2019\u201b\u2032]")
+_DQUOTE_RE = re.compile(r'["\u201c\u201d\u201f\u2033]')
+MAX_TYPE_LAND_WAITS = 3
+
+
+def _normalize_type_text(text: str) -> str:
+    """Curly → straight quotes so Portal IME one-shot paste keeps meaning."""
+    s = _QUOTE_RE.sub("'", text or "")
+    return _DQUOTE_RE.sub('"', s)
+
+
+def _norm_for_match(s: str) -> str:
+    """Compare box vs intended after quote normalization (case-insensitive)."""
+    return _normalize_type_text(s).lower()
+
+
+def _box_matches_text(box: str, text: str) -> bool:
+    return _norm_for_match(box) == _norm_for_match(text)
+
+
+def _box_is_text_prefix(box: str, text: str) -> bool:
+    """True when the Direct box holds a proper prefix still landing."""
+    b = _norm_for_match(box)
+    t = _norm_for_match(text)
+    if not b or not t or b == t or len(b) < 8:
+        return False
+    return t.startswith(b)
+
+
+def _type_action(text: str, ui_tree: str, *, typed_n: int = 1) -> Dict[str, Any]:
+    """Type into Direct: focus EditText, paste full line (no humanize chunks).
+
+    task_5b248fbf5f72ac06 (post-#150): cards 1–7 OK; card 8+ used sticky
+    opener t_mx0yi1fa ("…evening's treating you well"). Portal IME humanize
+    mangled/stopped at the apostrophe (Mac: partials like "…evenings treat");
+    exact-match failed twice → skip-once on every later card. Not an IME
+    restore (#145 hold stayed; verify still focus=compose).
+
+    Fix: normalize curly quotes → ASCII, tap composer centre, humanize=False
+    one-shot commit (IME paste or a11y SET_TEXT fallback). Template meaning
+    unchanged. #150 send-arrow + #145 IME hold kept.
+    """
+    typed = _normalize_type_text(text)
+    kw: Dict[str, Any] = {
+        "text": typed,
+        "clear": True,
+        # Portal IME chunking breaks on ' — always paste for Yubo Direct.
+        "humanize": False,
+    }
+    xy = _composer(ui_tree)
+    if xy:
+        kw["x"], kw["y"] = int(xy[0]), int(xy[1])
+    return _act(
+        "type",
+        "yubo_card_type",
+        f"Type '{typed}' in the Direct box",
+        **kw,
+    )
 
 
 def _act(kind: str, step: str, reason: str, **kw: Any) -> Dict[str, Any]:
@@ -171,6 +234,7 @@ def _skip_current_card(
     yc["waits"] = 0
     yc["send_retry"] = 0
     yc["typed_n"] = 0
+    yc["type_land_waits"] = 0
     bulk = st.setdefault("bulk_message_new", {})
     bulk["last_skip_reason"] = reason
     bulk["skipped_n"] = int(yc.get("skipped_n") or 0)
@@ -344,7 +408,20 @@ def plan_yubo_card_first_contact(
             )
         yc["direct_tries"] = 0
         box = composer_text(ui_tree)
-        if box.lower() != text.lower():
+        if not _box_matches_text(box, text):
+            # Prefix still landing — wait, never clear mid-type (task_5b248fbf).
+            if _box_is_text_prefix(box, text):
+                w = int(yc.get("type_land_waits") or 0) + 1
+                yc["type_land_waits"] = w
+                if w <= MAX_TYPE_LAND_WAITS:
+                    return _act(
+                        "wait",
+                        "yubo_card_wait_type_land",
+                        f"Waiting for full Direct text ({len(box)}/{len(text)} chars)",
+                        seconds=1.2,
+                        delay_s=1.2,
+                    )
+                yc["type_land_waits"] = 0
             # Normal retries first (2 type attempts); only then skip this card.
             if yc.get("typed_n", 0) >= 2:
                 return _skip_current_card(
@@ -356,13 +433,8 @@ def plan_yubo_card_first_contact(
                     ),
                 )
             yc["typed_n"] = int(yc.get("typed_n") or 0) + 1
-            return _act(
-                "type",
-                "yubo_card_type",
-                f"Type '{text}' in the Direct box",
-                text=text,
-                clear=True,
-            )
+            yc["type_land_waits"] = 0
+            return _type_action(text, ui_tree, typed_n=int(yc["typed_n"]))
         if blast_selected(ui_tree):  # belt and braces
             return _act(
                 "fail", "yubo_card_refuse_blast", "Blast selected at send — refuse"
@@ -375,6 +447,7 @@ def plan_yubo_card_first_contact(
         yc["waits"] = 0
         yc["send_retry"] = 0
         yc["typed_n"] = 0
+        yc["type_land_waits"] = 0
         return _act(
             "tap",
             "yubo_card_send",
