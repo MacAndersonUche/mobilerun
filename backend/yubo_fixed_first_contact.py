@@ -22,7 +22,6 @@ try:
         _parse_compact_nodes,
         yubo_direct_sheet_action,
     )
-    from messaging_skip_fallback import note_contact_skip
 except ImportError:  # pragma: no cover
     from backend.dm_heuristics import (  # type: ignore
         DM_APP_PROFILES,
@@ -30,39 +29,15 @@ except ImportError:  # pragma: no cover
         _parse_compact_nodes,
         yubo_direct_sheet_action,
     )
-    from backend.messaging_skip_fallback import note_contact_skip  # type: ignore
 
 PLANNER = "yubo_fixed_first_contact_no_llm_handoff"
 MESSAGE_BANK = (
     "hey how are you",
-    "hi miss you look beautiful",
-    "hello pretty lady",
+    "hi miss",
+    "hello miss",
     "good morning",
     "good evening beautiful",
 )
-
-
-def _skip_contact(
-    bulk: Dict[str, Any], st: Dict[str, Any], *, reason: str, planner: str
-) -> Dict[str, Any]:
-    note_contact_skip(bulk, reason=reason)
-    bulk["awaiting_sent"] = ""
-    bulk["send_retry"] = 0
-    bulk["typed"] = False
-    bulk["type_tries"] = 0
-    st["bulk_message_new"] = bulk
-    return _fp(
-        {
-            "action": "press_button",
-            "button": "back",
-            "reason": f"{reason} ({planner})",
-            "planner": planner,
-            "llm_provider": None,
-        },
-        "yubo_fixed_fc_skip_current",
-    )
-
-
 CHAT_TAB_XY = (341, 2194)
 SEND_XY = (1008, 1336)
 DIRECT_SEND_XY = (985, 1336)
@@ -99,7 +74,7 @@ def allowed_message(
     if isinstance(store, dict):
         return sticky_first_contact_text(
             store,
-            fallback_bank=(),
+            fallback_bank=MESSAGE_BANK,
             message=text,
             state=state if isinstance(state, dict) else None,
             package_name="co.yellw.yellowapp",
@@ -110,7 +85,7 @@ def allowed_message(
     except ImportError:  # pragma: no cover
         from dating.openers import pick_runner_first_contact_text  # type: ignore
     return pick_runner_first_contact_text(
-        fallback_bank=(),
+        fallback_bank=MESSAGE_BANK,
         message=text,
         state=state if isinstance(state, dict) else None,
         package_name="co.yellw.yellowapp",
@@ -192,59 +167,89 @@ def _composer(tree: str) -> Optional[Tuple[int, int]]:
     return None
 
 
-def _send_right_of_composer(tree: str) -> Optional[Tuple[int, int]]:
-    """Purple up-arrow: rightmost control in the composer row.
+_SEND_ROW_SKIP = {
+    "blast",
+    "super blast",
+    "direct",
+    "infinity",
+    "hypersurge",
+    "hey",
+    "hi",
+    "send a message",
+}
 
-    00:41 baseline (task_dab6f415fef4c7b5) tapped ~978–993,1327–1342 — the
-    unlabeled View just right of the EditText. Prefer the rightmost small
-    clickable/View that vertically overlaps the composer (not a keyboard
-    key below it). 27 Nov: scanning by mid-y alone could pick a Samsung
-    key at ~(1013, 1469) when it falsely overlapped.
+
+def _send_right_of_composer(tree: str) -> Optional[Tuple[int, int]]:
+    """Purple up-arrow just to the right of the Direct composer, same row.
+
+    Layouts on SM-G996B 1080x2400:
+      - HoneyBoard OSK up: composer ~y1335 (00:41 task_dab6f415)
+      - Portal IME (no OSK): composer at bottom ~y2150–2200 (Mac 22:18 photo)
+
+    Priority:
+      1. Rightmost clickable in the EditText row (right of '+'), center
+      2. EditText mid-y, x ≈ screen_w − 80
+      3. Caller falls back to fixed SEND_XY / DIRECT_SEND_XY
+
+    Never returns Blast / Super Blast tile centres (mid-screen).
     """
+    nodes = _parse_compact_nodes(tree)
     edit = None
-    for n in _parse_compact_nodes(tree):
+    for n in nodes:
         if n.get("editable"):
             edit = n
     if not edit:
         return None
     ex2 = edit.get("x2")
     ey1, ey2 = edit.get("y1"), edit.get("y2")
-    if ex2 is None or ey1 is None or ey2 is None:
-        return SEND_XY
-    mid_y = (int(ey1) + int(ey2)) / 2
-    best = None
-    best_key = None
-    for n in _parse_compact_nodes(tree):
-        if n.get("editable"):
-            continue
-        x1, y1, x2, y2 = n.get("x1"), n.get("y1"), n.get("x2"), n.get("y2")
-        if None in (x1, y1, x2, y2):
-            continue
-        if int(x1) < int(ex2) - 20:
-            continue
-        # Must overlap the composer vertically. A keyboard key just
-        # below the box (y≈1465 on the S21+) is not the arrow.
-        if int(y2) < int(ey1) or int(y1) > int(ey2):
-            continue
-        w = int(x2) - int(x1)
-        h = int(y2) - int(y1)
-        if w > 250 or h > 250:
-            continue
-        # Skip mode tabs / paid tiles that share the sheet (Blast).
-        lab = (n.get("text") or n.get("label") or "").strip().lower()
-        if lab in ("blast", "super blast", "direct", "send a message"):
-            continue
-        cx, cy = int(n["x"]), int(n["y"])
-        # Rightmost in the row, then closest to composer mid-y (00:41 arrow).
-        key = (cx, -abs(cy - mid_y))
-        if best_key is None or key > best_key:
-            best_key = key
-            best = (cx, cy)
-    if best:
-        return best
-    # Dump omitted the unlabeled send View — synthesize beside the box
-    # (same band as SEND_XY / 00:41 good taps).
-    return (min(int(ex2) + 70, 1040), int(mid_y))
+    mid_y: Optional[float] = None
+    if ey1 is not None and ey2 is not None:
+        mid_y = (int(ey1) + int(ey2)) / 2.0
+    elif edit.get("y") is not None:
+        mid_y = float(edit["y"])
+
+    best: Optional[Tuple[int, int]] = None
+    best_key: Optional[Tuple[int, float]] = None  # (cx, -|cy-mid|)
+    if ex2 is not None and ey1 is not None and ey2 is not None and mid_y is not None:
+        for n in nodes:
+            if n.get("editable") or not n.get("clickable"):
+                continue
+            lab = (n.get("text") or n.get("label") or "").strip().lower()
+            if lab in _SEND_ROW_SKIP or "blast" in lab:
+                continue
+            x1, y1, x2, y2 = n.get("x1"), n.get("y1"), n.get("x2"), n.get("y2")
+            if None in (x1, y1, x2, y2):
+                continue
+            # Must start at/after the EditText's right edge (row icons + arrow).
+            if int(x1) < int(ex2) - 20:
+                continue
+            # Same row as the composer — not a keyboard key below it
+            # (HoneyBoard key ~(1013,1469) sits just under y≈1397).
+            if int(y2) < int(ey1) or int(y1) > int(ey2):
+                continue
+            w = int(x2) - int(x1)
+            h = int(y2) - int(y1)
+            if w > 250 or h > 250 or w < 20 or h < 20:
+                continue
+            cx, cy = int(n["x"]), int(n["y"])
+            # Rightmost wins; closer mid-y breaks ties.
+            key = (cx, -abs(cy - mid_y))
+            if best_key is None or key > best_key:
+                best_key = key
+                best = (cx, cy)
+        if best is not None:
+            return best
+
+    # No unlabeled arrow View in the dump — tap relative to the EditText.
+    if mid_y is not None:
+        try:
+            from dm_heuristics import _infer_screen_wh
+        except ImportError:  # pragma: no cover
+            from backend.dm_heuristics import _infer_screen_wh  # type: ignore
+
+        sw, _sh = _infer_screen_wh(tree)
+        return (max(80, int(sw) - 80), int(round(mid_y)))
+    return None
 
 
 def _first_new_friend(tree: str) -> Optional[Tuple[int, int]]:
@@ -342,14 +347,21 @@ def plan_yubo_fixed_first_contact(
                         },
                         "yubo_fixed_fc_send_retry",
                     )
-            return _skip_contact(
-                bulk,
-                st,
-                reason=(
-                    f"Yubo message did not send ('{pending}' still in the "
-                    f"box after retry) — skipped"
-                ),
-                planner=planner,
+            bulk["awaiting_sent"] = ""
+            bulk["send_retry"] = 0
+            bulk["typed"] = False
+            st["bulk_message_new"] = bulk
+            return _fp(
+                {
+                    "action": "fail",
+                    "reason": (
+                        f"Yubo message did not send ('{pending}' still in the "
+                        f"box after retry) — stop, nothing paid ({planner})"
+                    ),
+                    "planner": planner,
+                    "llm_provider": None,
+                },
+                "yubo_fixed_fc_not_sent",
             )
         if left == pending.lower() and blast_selected(ui_tree):
             pass  # handled by the Direct guard below (nothing was sent)
@@ -467,14 +479,17 @@ def plan_yubo_fixed_first_contact(
         if not bulk.get("typed") or box.lower() != text.lower():
             tries = int(bulk.get("type_tries") or 0)
             if tries >= 2:
-                return _skip_contact(
-                    bulk,
-                    st,
-                    reason=(
-                        "Yubo first-contact never landed in the box after 2 "
-                        "tries — skipped"
-                    ),
-                    planner=planner,
+                return _fp(
+                    {
+                        "action": "fail",
+                        "reason": (
+                            f"Yubo first-contact never landed in the box "
+                            f"after 2 tries — stop, nothing sent ({planner})"
+                        ),
+                        "planner": planner,
+                        "llm_provider": None,
+                    },
+                    "yubo_fixed_fc_type_fail",
                 )
             bulk["type_tries"] = tries + 1
             bulk["typed"] = True

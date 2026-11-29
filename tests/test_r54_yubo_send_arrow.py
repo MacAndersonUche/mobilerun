@@ -48,12 +48,11 @@ def test_card_send_taps_arrow_when_keyboard_is_in_the_tree():
 
 
 def test_unconfirmed_send_skips_card_and_keeps_going():
-    """After send retry + IME send fallback, skip that card and keep going."""
+    """After normal send retry, skip that card instead of stopping the run."""
     st: dict = {}
     for t in (DECK, DIRECT, TYPED):
         _p(t, st, target=5)
     assert _p(TYPED, st, target=5)["fastpath_step"] == "yubo_card_send_retry"
-    assert _p(TYPED, st, target=5)["fastpath_step"] == "yubo_card_ime_send"
     a = _p(TYPED, st, target=5)
     assert a["fastpath_step"] == "yubo_card_skip_current"
     assert a["action"] == "press_button" and a.get("button") == "back"
@@ -63,7 +62,6 @@ def test_unconfirmed_send_skips_card_and_keeps_going():
     for t in (DECK2, DIRECT, TYPED):
         _p(t, st, target=5)
     assert _p(TYPED, st, target=5)["fastpath_step"] == "yubo_card_send_retry"
-    assert _p(TYPED, st, target=5)["fastpath_step"] == "yubo_card_ime_send"
     a = _p(TYPED, st, target=5)
     assert a["fastpath_step"] == "yubo_card_skip_current"
     assert st["yubo_card"]["sent"] == 0 and st["yubo_card"]["unconfirmed"] == 2

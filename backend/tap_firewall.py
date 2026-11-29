@@ -689,14 +689,17 @@ def _tagged_send_zone(action: Dict[str, Any], tree: str, x: int, y: int) -> bool
 
 
 def _yubo_send_zone(action: Dict[str, Any], tree: str, x: int, y: int) -> bool:
-    """Direct-sheet up arrow when the dump omitted the unlabeled send View.
+    """Direct-sheet up arrow — keyboard-up OR Portal-IME bottom layout.
 
-    task_8816986a7b6fe90a (post-#146 clamp): planner emitted SEND_XY
-    (986,1335) after typing, but the fresh tree had no node at that point
-    → tap firewall soft-recover swallowed the send (missing step n, phase
-    already awaiting_sent → wait_sent×3 → skip). 00:41 baseline
-    (task_dab6f415fef4c7b5) tapped ~978–993,1327–1342 successfully.
-    Allow the known arrow band on a Direct sheet so the tap proceeds.
+    HoneyBoard OSK up (00:41 task_dab6f415): arrow ~978–993,1327–1342.
+    Portal IME / no OSK (Mac 22:18 photo): composer sits above the nav bar
+    so the blue up-arrow is ~x≥1000, y~2150–2200. Fixed SEND_XY (986,1335)
+    then taps empty mid-sheet space — planner must resolve from the tree;
+    this zone still green-lights whichever band the live tap lands in.
+
+    Blast / Super Blast cards stay mid-screen (~y500–900) and are never
+    covered by these bands. Sheet-mode "Blast" text over the arrow must
+    not soft-recover or BACK-close before the send tap.
     """
     step = str(
         action.get("fastpath_step") or action.get("_fastpath_step") or ""
@@ -707,8 +710,13 @@ def _yubo_send_zone(action: Dict[str, Any], tree: str, x: int, y: int) -> bool:
         and "up arrow" not in blob
     ):
         return False
-    # 00:41 good sends + SEND_XY=(986,1335); keep out of the keyboard band.
-    if not (900 <= int(x) <= 1080 and 1200 <= int(y) <= 1500):
+    xi, yi = int(x), int(y)
+    # Right-edge arrow only — never mid-sheet Blast/Super Blast tiles.
+    if not (900 <= xi <= 1080):
+        return False
+    # Keyboard-up band (~1335) OR Portal-IME bottom (above nav ~2274).
+    y_ok = (1200 <= yi <= 1500) or (1950 <= yi <= 2280)
+    if not y_ok:
         return False
     low = (tree or "").lower()
     return (
@@ -768,6 +776,14 @@ def guard_tap_action(
             "llm_provider": None,
             "dry_run": bool(dry_run),
         }
+
+    # Yubo Direct up-arrow — before empty-tree / paid checks. Never block or
+    # soft-recover the 00:41 send band (task_dab6f415fef4c7b5: taps
+    # ~978–993,1327–1342). Sheet-mode "Blast" must not close the sheet.
+    if _yubo_send_zone(action, tree, x, y):
+        out = dict(action)
+        out["_tap_firewall"] = "yubo_send_zone"
+        return out
 
     tree_l = (tree or "").strip()
     empty = (
@@ -845,16 +861,6 @@ def guard_tap_action(
             "dry_run": bool(dry_run),
             "needs_vision": True,
         }
-
-    # Yubo Direct up-arrow FIRST — before paid-label checks.
-    # task_69d341339ee4e013 (post-#148): Direct sheet always shows "Blast";
-    # when that TextView's bounds cover SEND_XY, refuse paid label 'Blast'
-    # → upsell BACK closed the sheet (missing n=4, wait_sent, 0 sends).
-    # 00:41 baseline task_dab6f415fef4c7b5 tapped ~978–993,1327–1342.
-    if _yubo_send_zone(action, tree, x, y):
-        out = dict(action)
-        out["_tap_firewall"] = "yubo_send_zone"
-        return out
 
     # (1) ANY node at point with crush/like/paid labels — ignore dump order /
     # clickable flag (real Crush is a non-clickable ImageView).

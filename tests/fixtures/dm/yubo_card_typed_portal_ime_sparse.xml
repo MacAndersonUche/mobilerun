@@ -1,0 +1,12 @@
+<!-- Portal IME bottom composer, unlabeled send View omitted from dump.
+     Planner must fall back to EditText mid-y + screen_w-80 (~1000,2175). -->
+<hierarchy windows="1" nodes="10" partial="false" empty="false" mode="compact" packages="co.yellw.yellowapp">
+<w id="active" t="active" p="co.yellw.yellowapp" f="1">
+ <n t="Blast" cls="TextView" xy="170,570" b="124,548,217,593"/>
+ <n t="Super Blast" cls="TextView" xy="540,570" b="439,548,641,593"/>
+ <n t="Direct" cls="TextView" xy="802,543" b="729,515,875,572"/>
+ <n t="Hey" cls="TextView" xy="125,2080" b="84,2053,166,2107"/>
+ <n t="hey how are you" cls="EditText" c="1" e="1" f="1" xy="466,2175" b="42,2112,891,2238"/>
+ <n cls="Button" c="1" xy="75,150" b="12,87,138,213"/>
+</w>
+</hierarchy>
