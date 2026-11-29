@@ -401,7 +401,9 @@ def plan_yubo_card_first_contact(
                     reason=f"Yubo text never landed for {yc.get('card') or 'this card'} — skipped",
                 )
             yc["typed_n"] = int(yc.get("typed_n") or 0) + 1
-            yc["focus_tries"] = 0
+            # Keep focus_tries across focus-miss type errors so a stuck
+            # Direct box still skip-once after a few focus cycles instead
+            # of looping until max_steps (task_f922f155f0a3bf9a).
             return _act(
                 "type",
                 "yubo_card_type",
