@@ -3848,6 +3848,41 @@ def _maybe_restore_ime(job: Dict[str, Any], device_id: str, call_device) -> None
         logger.warning("restore_ime failed: %s", e)
 
 
+def _ensure_portal_ime_before_type(
+    device_id: str, call_device, action: Dict[str, Any]
+) -> None:
+    """Keep Mobilerun Keyboard (Portal IME) selected for every input_text.
+
+    Device order is IME commit when selected+bound, else a11y SET_TEXT.
+    Facebook/Tagged already type via a11y with Portal IME on (FALLBACK when
+    no InputConnection); Yubo's Direct box fails under Samsung HoneyBoard
+    with 'focus a text field' (task_90f5a5cf0294c8ca) and needs the Portal
+    IME bound. One shared ensure — no per-app switch. Job cleanup restores
+    the prior IME via restore_ime when ime_ensured is set.
+    """
+    try:
+        raw = call_device(device_id, "ensure_ime", {}, timeout_s=5)
+    except Exception as e:
+        raise RuntimeError(
+            "Typing needs Mobilerun Keyboard (Portal IME) selected — "
+            f"ensure_ime failed: {e}"
+        ) from e
+    if isinstance(raw, dict):
+        action["_portal_ime"] = raw
+    selected = bool(isinstance(raw, dict) and raw.get("selected"))
+    if not selected:
+        needs = bool(isinstance(raw, dict) and raw.get("needs_user"))
+        prev = ""
+        if isinstance(raw, dict):
+            prev = str(raw.get("previous") or raw.get("current") or "")
+        raise RuntimeError(
+            "Typing needs Mobilerun Keyboard (Portal IME) selected — "
+            "open the keyboard picker on the phone and choose "
+            f"'Mobilerun Keyboard' (needs_user={needs} previous={prev or '?'})"
+        )
+    action["_portal_ime_selected"] = True
+
+
 def _back_to_root_before_home(
     job: Dict[str, Any], device_id: str, call_device, *, max_backs: int = 3
 ) -> None:
@@ -4621,6 +4656,10 @@ def execute_action(device_id: str, action: Dict[str, Any]) -> str:
             raise RuntimeError(str(guarded.get("reason") or "message text guard"))
         action.update(guarded)
         text = str(action.get("text") or "")
+        # All apps: keep Portal IME selected before input_text. Yubo needs
+        # it (HoneyBoard → focus-a-text-field); FB/Tagged still type via
+        # IME or a11y FALLBACK with it on. Restore at job cleanup.
+        _ensure_portal_ime_before_type(device_id, call_device, action)
         # Restore pre-#139 behavior for apps that pass composer xy (Tagged/FB).
         # Yubo's last-good path (task_dab6f415fef4c7b5 on 6f9092ab) types with
         # no planner Focus step and no forced live-tree resolve — do not invent
