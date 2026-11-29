@@ -1407,6 +1407,7 @@ class BackendClient(private val context: Context) {
                     "ensure_ime",
                     "switch_ime",
                     "restore_ime",
+                    "show_ime_picker",
                     "get_focused_input",
                     "focused_input",
                 )
@@ -1489,6 +1490,33 @@ class BackendClient(private val context: Context) {
                         val r = ai.mobilerun.selfhosted.input.ImeSessionController.restore(context)
                         sendAgentEvent(null, null, "ime", "restore_ime ok=${r["ok"]}")
                         r + mapOf(
+                            "timing" to mapOf(
+                                "ack_ms" to (SystemClock.elapsedRealtime() - t0),
+                            ),
+                        )
+                    }
+                    "show_ime_picker" -> {
+                        // Non-blocking: show the system IME chooser so the cloud
+                        // agent can tap "MacAuto Keyboard" / "Samsung Keyboard"
+                        // via a11y when WRITE_SECURE_SETTINGS is missing.
+                        val ok = try {
+                            val imm = context.getSystemService(
+                                android.content.Context.INPUT_METHOD_SERVICE,
+                            ) as? android.view.inputmethod.InputMethodManager
+                            if (imm == null) {
+                                false
+                            } else {
+                                imm.showInputMethodPicker()
+                                true
+                            }
+                        } catch (e: Exception) {
+                            Log.w(tag, "show_ime_picker: ${e.message}")
+                            false
+                        }
+                        sendAgentEvent(null, null, "ime", "show_ime_picker ok=$ok")
+                        mapOf(
+                            "ok" to ok,
+                            "shown" to ok,
                             "timing" to mapOf(
                                 "ack_ms" to (SystemClock.elapsedRealtime() - t0),
                             ),

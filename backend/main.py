@@ -1089,6 +1089,7 @@ async def device_rpc_http(
         "get_device_info",
         "ensure_ime",
         "restore_ime",
+        "show_ime_picker",
         "get_ui_tree",
         "screenshot",
         "ping",

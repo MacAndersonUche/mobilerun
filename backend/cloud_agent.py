@@ -3872,48 +3872,160 @@ def _instruction_is_yubo(instruction: str) -> bool:
     return "yubo" in low or "yellw" in low
 
 
+# Picker labels (APK strings.xml: keyboard_name = "MacAuto Keyboard").
+_PORTAL_IME_PICKER_LABELS = (
+    "MacAuto Keyboard",
+    "MacAuto Keyboard (UK)",
+    "MacAuto Keyboard (US)",
+    "Mobilerun Keyboard",
+    "PhonePilot",
+)
+_SAMSUNG_IME_PICKER_LABELS = (
+    "Samsung Keyboard",
+    "Samsung",
+    "Gboard",
+    "Google Keyboard",
+)
+
+
+def _portal_ime_selected(device_id: str, call_device) -> bool:
+    try:
+        info = call_device(device_id, "get_device_info", {}, timeout_s=8)
+    except Exception:
+        return False
+    if not isinstance(info, dict):
+        return False
+    return bool(info.get("ime_selected") or info.get("imeSelected"))
+
+
+def _tap_ime_picker_label(
+    device_id: str,
+    call_device,
+    labels: tuple,
+    *,
+    action: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Show system IME picker and tap the first matching label via a11y tree."""
+    try:
+        call_device(device_id, "show_ime_picker", {}, timeout_s=5)
+    except Exception as e:
+        logger.warning("show_ime_picker failed: %s", e)
+        return False
+    time.sleep(0.7)
+    try:
+        info = _fetch_ui_tree_retry(device_id, call_device, attempts=2)
+        tree = str(info.get("tree") or "")
+    except Exception as e:
+        logger.warning("ime picker tree failed: %s", e)
+        return False
+    try:
+        from dm_heuristics import _exact_label_center, _tree_node_center
+    except ImportError:
+        from backend.dm_heuristics import (  # type: ignore
+            _exact_label_center,
+            _tree_node_center,
+        )
+    c = None
+    hit_label = None
+    for lab in labels:
+        c = _exact_label_center(tree, lab) or _tree_node_center(tree, lab)
+        if c:
+            hit_label = lab
+            break
+    if not c:
+        logger.warning("ime picker: no label match among %s", labels)
+        return False
+    try:
+        call_device(
+            device_id,
+            "tap",
+            {"x": int(c[0]), "y": int(c[1]), "humanize": False},
+            timeout_s=12,
+        )
+    except Exception as e:
+        logger.warning("ime picker tap failed: %s", e)
+        return False
+    time.sleep(0.45)
+    if action is not None and isinstance(action, dict):
+        action["_ime_picker_tap"] = {
+            "label": hit_label,
+            "xy": [int(c[0]), int(c[1])],
+        }
+    return True
+
+
 def _ensure_yubo_portal_ime(
     device_id: str, call_device, action: Dict[str, Any]
 ) -> None:
-    """Yubo-only: select Mobilerun Keyboard before input_text.
+    """Yubo-only: select Portal IME before input_text (secure settings, else picker).
 
     Mac confirmed Facebook Dating breaks with Portal IME active; Yubo's
     Direct box needs it (HoneyBoard → 'focus a text field'). Other apps
-    must never have Portal IME forced.
+    must never have Portal IME forced. When ensure_ime returns needs_user,
+    open the system IME picker and tap MacAuto Keyboard automatically.
     """
     try:
         raw = call_device(device_id, "ensure_ime", {}, timeout_s=5)
     except Exception as e:
         raise RuntimeError(
-            "Yubo typing needs Mobilerun Keyboard (Portal IME) selected — "
+            "Yubo typing needs MacAuto Keyboard (Portal IME) selected — "
             f"ensure_ime failed: {e}"
         ) from e
     if isinstance(raw, dict):
         action["_yubo_ime"] = raw
     selected = bool(isinstance(raw, dict) and raw.get("selected"))
-    if not selected:
-        needs = bool(isinstance(raw, dict) and raw.get("needs_user"))
+    if selected or _portal_ime_selected(device_id, call_device):
+        action["_yubo_ime_selected"] = True
+        action["_yubo_ime_via"] = "ensure_ime"
+        return
+    # Fallback: system IME picker → tap MacAuto Keyboard (no manual Mac step).
+    needs = bool(isinstance(raw, dict) and raw.get("needs_user"))
+    if not _tap_ime_picker_label(
+        device_id, call_device, _PORTAL_IME_PICKER_LABELS, action=action
+    ):
         prev = ""
         if isinstance(raw, dict):
             prev = str(raw.get("previous") or raw.get("current") or "")
         raise RuntimeError(
-            "Yubo typing needs Mobilerun Keyboard (Portal IME) selected — "
-            "open the keyboard picker on the phone and choose "
-            f"'Mobilerun Keyboard' (needs_user={needs} previous={prev or '?'})"
+            "Yubo typing needs MacAuto Keyboard (Portal IME) selected — "
+            "ensure_ime needs_user and IME picker tap failed "
+            f"(needs_user={needs} previous={prev or '?'})"
         )
+    # Prefer verifying; if get_device_info still lags, still proceed — type
+    # path will surface a clear focus miss if the wrong IME stayed selected.
+    selected_after = _portal_ime_selected(device_id, call_device)
     action["_yubo_ime_selected"] = True
+    action["_yubo_ime_via"] = "picker"
+    action["_yubo_ime_picker_verified"] = selected_after
+    if not selected_after:
+        logger.warning(
+            "Yubo IME picker tapped but ime_selected still false — continuing"
+        )
 
 
 def _restore_user_ime(
     device_id: str, call_device, action: Optional[Dict[str, Any]] = None
 ) -> None:
-    """Restore Samsung/user IME after Yubo, or before a non-Yubo type."""
+    """Restore Samsung/user IME after Yubo, or before a non-Yubo type.
+
+    Tries restore_ime (needs WRITE_SECURE_SETTINGS). If Portal IME is still
+    selected, falls back to the system IME picker → Samsung Keyboard.
+    """
     try:
         raw = call_device(device_id, "restore_ime", {}, timeout_s=10)
         if action is not None and isinstance(action, dict):
             action["_ime_restored"] = raw if isinstance(raw, dict) else {"raw": raw}
     except Exception as e:
         logger.warning("restore_ime (user keyboard) failed: %s", e)
+    if not _portal_ime_selected(device_id, call_device):
+        return
+    # Portal still selected — picker fallback to Samsung / Gboard.
+    if _tap_ime_picker_label(
+        device_id, call_device, _SAMSUNG_IME_PICKER_LABELS, action=action
+    ):
+        if action is not None and isinstance(action, dict):
+            action["_ime_restored_via"] = "picker"
+        time.sleep(0.3)
 
 
 def _back_to_root_before_home(
@@ -4441,6 +4553,7 @@ RUNNER_EXECUTABLE_ACTIONS = frozenset(
         "ensure_ime",
         "switch_ime",
         "restore_ime",
+        "show_ime_picker",
         "back",
         "home",
         "press_button",
