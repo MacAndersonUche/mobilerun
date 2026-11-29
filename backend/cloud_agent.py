@@ -6971,20 +6971,7 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
                 # Yubo: tree said focused but input_text still failed
                 # (task_32e93b45c713cba5 card 4). Force a composer re-tap
                 # next tick and do not burn a typed_n attempt on focus miss.
-                if "focus a text field" in err_l or "input_text failed" in err_l:
-                    for key in ("yubo_card", "bulk_message_new"):
-                        blob = state.get(key)
-                        if not isinstance(blob, dict):
-                            continue
-                        blob["composer_focused"] = False
-                        n = int(blob.get("typed_n") or blob.get("type_tries") or 0)
-                        if n > 0:
-                            if "typed_n" in blob:
-                                blob["typed_n"] = n - 1
-                            if "type_tries" in blob:
-                                blob["type_tries"] = max(0, n - 1)
-                        blob["typed"] = False
-                        state[key] = blob
+                _reset_compose_focus_after_type_error(state, err_l)
             if not _dating_fixed_no_llm(job, instruction, action, state):
                 state["_bulk_llm_handoff"] = True
                 state["force_vision_once"] = True
@@ -7674,6 +7661,19 @@ def _blind_type_unreachable(action: Dict[str, Any], err_l: str) -> bool:
     if not step.endswith("_bc_type"):
         return False
     return "focus a text field" in err_l or "input_text failed" in err_l
+
+
+def _reset_compose_focus_after_type_error(state: Dict[str, Any], err_l: str) -> None:
+    """Force a fresh composer tap next tick without refunding the type budget."""
+    if "focus a text field" not in err_l and "input_text failed" not in err_l:
+        return
+    for key in ("yubo_card", "bulk_message_new"):
+        blob = state.get(key)
+        if not isinstance(blob, dict):
+            continue
+        blob["composer_focused"] = False
+        blob["typed"] = False
+        state[key] = blob
 
 
 def _dating_fixed_no_llm(

@@ -137,6 +137,22 @@ def test_blind_type_unreachable_only_for_blind_compose():
     )
 
 
+def test_yubo_focus_retry_does_not_refund_type_budget():
+    state = {
+        "yubo_card": {"composer_focused": True, "typed_n": 2, "typed": True},
+        "bulk_message_new": {"composer_focused": True, "type_tries": 1, "typed": True},
+    }
+    ca._reset_compose_focus_after_type_error(
+        state, "input_text failed - focus a text field"
+    )
+    assert state["yubo_card"]["composer_focused"] is False
+    assert state["yubo_card"]["typed"] is False
+    assert state["yubo_card"]["typed_n"] == 2
+    assert state["bulk_message_new"]["composer_focused"] is False
+    assert state["bulk_message_new"]["typed"] is False
+    assert state["bulk_message_new"]["type_tries"] == 1
+
+
 # ── Executor guards ─────────────────────────────────────────────────────
 def test_dating_fixed_planner_never_hands_off_to_llm():
     job = {"dating_run": True}
