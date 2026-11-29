@@ -48,6 +48,7 @@ try:
         blast_selected,
         composer_text,
     )
+    from messaging_skip_fallback import note_contact_skip
 except ImportError:  # pragma: no cover
     from backend.dm_heuristics import (  # type: ignore
         DM_APP_PROFILES,
@@ -65,6 +66,7 @@ except ImportError:  # pragma: no cover
         blast_selected,
         composer_text,
     )
+    from backend.messaging_skip_fallback import note_contact_skip  # type: ignore
 
 PLANNER = "yubo_card_fixed_first_contact_no_llm_handoff"
 PKG = "co.yellw.yellowapp"
@@ -160,6 +162,29 @@ def _stop_if_sends_missed(yc: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             "Stopped, nothing confirmed.",
         )
     return None
+
+
+def _skip_current_card(
+    yc: Dict[str, Any], st: Dict[str, Any], *, reason: str
+) -> Dict[str, Any]:
+    card = str(yc.get("card") or yc.get("swiped_card") or "").strip()
+    note_contact_skip(yc, reason=reason, name=card)
+    yc["unconfirmed"] = int(yc.get("unconfirmed") or 0) + 1
+    yc["phase"] = "swipe"
+    yc["waits"] = 0
+    yc["send_retry"] = 0
+    yc["typed_n"] = 0
+    yc["focus_tries"] = 0
+    yc["composer_focused"] = False
+    bulk = st.setdefault("bulk_message_new", {})
+    bulk["last_skip_reason"] = reason
+    bulk["skipped_n"] = int(yc.get("skipped_n") or 0)
+    return _act(
+        "press_button",
+        "yubo_card_skip_current",
+        f"Skip {card or 'this card'} after messaging failure — Back, then move on",
+        button="back",
+    )
 
 
 def plan_yubo_card_first_contact(
@@ -265,17 +290,16 @@ def plan_yubo_card_first_contact(
                         x=int(xy[0]),
                         y=int(xy[1]),
                     )
-            yc["phase"] = "swipe"
-            yc["unconfirmed"] = int(yc.get("unconfirmed") or 0) + 1
             try:
                 from mobilerun.dating.openers import clear_sticky_opener
             except ImportError:  # pragma: no cover
                 from dating.openers import clear_sticky_opener  # type: ignore
             clear_sticky_opener(yc)
-            stopped = _stop_if_sends_missed(yc)
-            if stopped:
-                return stopped
-            phase = "swipe"
+            return _skip_current_card(
+                yc,
+                st,
+                reason="Yubo Direct text stayed in the box after send — skipped this card",
+            )
         else:
             w = int(yc.get("waits") or 0) + 1
             yc["waits"] = w
@@ -287,19 +311,16 @@ def plan_yubo_card_first_contact(
                     seconds=1.5,
                     delay_s=1.5,
                 )
-            # no sent signal — not counted; still move on (never message twice)
-            yc["unconfirmed"] = int(yc.get("unconfirmed") or 0) + 1
-            yc["phase"] = "swipe"
-            yc["waits"] = 0
             try:
                 from mobilerun.dating.openers import clear_sticky_opener
             except ImportError:  # pragma: no cover
                 from dating.openers import clear_sticky_opener  # type: ignore
             clear_sticky_opener(yc)
-            stopped = _stop_if_sends_missed(yc)
-            if stopped:
-                return stopped
-            phase = "swipe"
+            return _skip_current_card(
+                yc,
+                st,
+                reason="Yubo Direct send was not confirmed — skipped this card",
+            )
 
     # ---- the send sheet ----
     if sheet:
@@ -360,10 +381,10 @@ def plan_yubo_card_first_contact(
                 focus_tries = int(yc.get("focus_tries") or 0) + 1
                 yc["focus_tries"] = focus_tries
                 if focus_tries > 2:
-                    return _act(
-                        "fail",
-                        "yubo_card_focus_failed",
-                        "Yubo Direct box never took focus — stop, nothing typed",
+                    return _skip_current_card(
+                        yc,
+                        st,
+                        reason="Yubo Direct box never took focus — skipped this card",
                     )
                 yc["composer_focused"] = True
                 return _act(
@@ -374,10 +395,10 @@ def plan_yubo_card_first_contact(
                     y=int(edit_xy[1]),
                 )
             if yc.get("typed_n", 0) >= 2:
-                return _act(
-                    "fail",
-                    "yubo_card_type_failed",
-                    f"Text box shows '{box[:30]}' not '{text}' after 2 tries — stop",
+                return _skip_current_card(
+                    yc,
+                    st,
+                    reason=f"Yubo text never landed for {yc.get('card') or 'this card'} — skipped",
                 )
             yc["typed_n"] = int(yc.get("typed_n") or 0) + 1
             yc["focus_tries"] = 0

@@ -493,6 +493,60 @@ def test_live_session_running_shows_step_and_progress():
     assert "Yubo" in (enriched["live"].get("current_app_label") or "")
 
 
+def test_live_session_failed_job_keeps_partial_message_count_and_reason():
+    s = _sch(
+        name="Tagged",
+        items=[{"app": "com.taggedapp", "runs": 1, "count": 20, "mode": "message"}],
+    )
+    sid = "wfs_tagged_partial"
+    s["last_session_id"] = sid
+    jobs = [
+        {
+            "job_id": "task_tagged_partial",
+            "status": "failed",
+            "dating_app": "com.taggedapp",
+            "workflow_id": s["id"],
+            "workflow_session_id": sid,
+            "run_id": sid,
+            "error": "Tagged message did not send ('Good evening beautiful, hope you're ending the day on a good note' still in the box), stop",
+            "state": {"tagged_fixed": {"done": 13, "mode": "message"}},
+            "run_modes": {"com.taggedapp": "message"},
+        }
+    ]
+    live = ds.live_session(s, jobs)
+    by_app = {a["app"]: a for a in live["apps"]}
+    tagged = by_app["com.taggedapp"]
+    assert tagged["status"] == "failed"
+    assert tagged["progress"]["messages_sent"] == 13
+    assert "13 messages" in (tagged["reason"] or "")
+    assert "did not send" in (tagged["reason"] or "")
+
+
+def test_live_session_failed_yubo_keeps_partial_message_count_and_reason():
+    s = _sch(name="Yubo", items=[{"app": "co.yellw.yellowapp", "runs": 1, "count": 20}])
+    sid = "wfs_yubo_partial"
+    s["last_session_id"] = sid
+    jobs = [
+        {
+            "job_id": "task_yubo_partial",
+            "status": "failed",
+            "dating_app": "co.yellw.yellowapp",
+            "workflow_id": s["id"],
+            "workflow_session_id": sid,
+            "run_id": sid,
+            "error": "Task timed out after 900s",
+            "state": {"yubo_card": {"sent": 7}},
+        }
+    ]
+    live = ds.live_session(s, jobs)
+    by_app = {a["app"]: a for a in live["apps"]}
+    yubo = by_app["co.yellw.yellowapp"]
+    assert yubo["status"] == "failed"
+    assert yubo["progress"]["messages_sent"] == 7
+    assert "7 messages" in (yubo["reason"] or "")
+    assert "timed out" in (yubo["reason"] or "")
+
+
 def test_live_session_final_per_app_results():
     s = _sch(
         name="Duo",

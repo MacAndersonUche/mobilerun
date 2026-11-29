@@ -55,7 +55,25 @@ assert.equal(
 );
 assert.equal(
   formatAppStatusLine({ label: 'Badoo', status: 'failed', reason: 'phone offline' }),
-  'Badoo failed'
+  'Badoo phone offline'
+);
+assert.equal(
+  formatAppStatusLine({
+    label: 'Tagged',
+    status: 'failed',
+    reason: '13 messages, Tagged message did not send, still in the box',
+    progress: { messages_sent: 13 },
+  }),
+  'Tagged 13 messages, Tagged message did not send, still in the box'
+);
+assert.equal(
+  formatAppStatusLine({
+    label: 'Yubo',
+    status: 'stopped',
+    reason: '7 messages, stopped from the portal',
+    progress: { messages_sent: 7 },
+  }),
+  'Yubo 7 messages, stopped from the portal'
 );
 assert.equal(
   formatAppStatusLine(
@@ -169,7 +187,7 @@ assert.equal(completedView.overall, 'Completed');
 assert.deepEqual(completedView.lines, [
   'Facebook 10/10 done',
   'Yubo 5/5 done',
-  'Badoo failed',
+  'Badoo phone offline mid run',
 ]);
 assert.ok(!completedView.lines.join(' ').includes('p50'));
 assert.ok(!completedView.lines.join(' ').includes('daily cap'));

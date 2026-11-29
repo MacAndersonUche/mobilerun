@@ -200,7 +200,20 @@ export function formatAppStatusLine(
       ? `${msgs}/${opts.target}`
       : null);
 
-  if (st === 'failed') return `${label} failed`;
+  if (st === 'failed' || st === 'stopped' || st === 'cancelled') {
+    if (reason && /\bmessages?\b|\blikes?\b/i.test(reason)) {
+      return `${label} ${reason}`;
+    }
+    const bits: string[] = [];
+    if (msgRatio) bits.push(`${msgRatio} messages`);
+    else if (msgs > 0 && opts?.target) bits.push(`${msgs}/${opts.target} messages`);
+    else if (msgs > 0) bits.push(`${msgs} messages`);
+    if (likeRatio && !msgRatio) bits.push(`${likeRatio} likes`);
+    else if (likes != null && likes > 0) bits.push(`${likes} likes`);
+    if (reason) bits.push(reason);
+    if (bits.length) return `${label} ${bits.join(', ')}`;
+    return `${label} ${st}`;
+  }
   if (st === 'pending' || st === 'queued') return `${label} waiting`;
   if (st === 'running') {
     let ratio = extractCountRatio(reason);

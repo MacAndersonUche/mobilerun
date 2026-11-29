@@ -166,7 +166,7 @@ def test_message_falls_back_to_profile_message_button():
     assert a["action"] == "tap" and (a["x"], a["y"]) == (300, 1900)
 
 
-def test_message_not_sent_retries_then_stops():
+def test_message_not_sent_retries_then_skips_that_person():
     st = {
         "tagged_fixed": {
             "done": 0,
@@ -181,7 +181,10 @@ def test_message_not_sent_retries_then_stops():
     a = _plan(
         "fixed tagged message 2", THREAD.format(t="hi miss you look beautiful"), st
     )
-    assert a["action"] == "fail"
+    assert a["fastpath_step"] == "tagged_fixed_skip_after_failure"
+    assert a["action"] == "press_button"
+    assert a.get("button") == "back"
+    assert st["tagged_fixed"]["skipped_n"] == 1
 
 
 def test_paid_popup_closed_never_bought():

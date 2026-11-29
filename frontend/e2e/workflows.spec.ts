@@ -463,7 +463,7 @@ test.describe('Workflows', () => {
     const apps = page.getByTestId('workflow-apps-wf_free');
     await expect(apps).toContainText('Facebook 10/10 done');
     await expect(apps).toContainText('Yubo 5/5 done');
-    await expect(apps).toContainText('Badoo failed');
+    await expect(apps).toContainText('Badoo phone offline mid run');
     await expect(apps).toContainText('Tagged 5/5 done');
     await expect(live).not.toContainText('p50');
     await expect(live).not.toContainText('p95');

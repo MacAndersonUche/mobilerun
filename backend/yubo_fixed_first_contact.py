@@ -22,6 +22,7 @@ try:
         _parse_compact_nodes,
         yubo_direct_sheet_action,
     )
+    from messaging_skip_fallback import note_contact_skip
 except ImportError:  # pragma: no cover
     from backend.dm_heuristics import (  # type: ignore
         DM_APP_PROFILES,
@@ -29,6 +30,7 @@ except ImportError:  # pragma: no cover
         _parse_compact_nodes,
         yubo_direct_sheet_action,
     )
+    from backend.messaging_skip_fallback import note_contact_skip  # type: ignore
 
 PLANNER = "yubo_fixed_first_contact_no_llm_handoff"
 MESSAGE_BANK = (
@@ -38,6 +40,29 @@ MESSAGE_BANK = (
     "good morning",
     "good evening beautiful",
 )
+
+
+def _skip_contact(
+    bulk: Dict[str, Any], st: Dict[str, Any], *, reason: str, planner: str
+) -> Dict[str, Any]:
+    note_contact_skip(bulk, reason=reason)
+    bulk["awaiting_sent"] = ""
+    bulk["send_retry"] = 0
+    bulk["typed"] = False
+    bulk["composer_focused"] = False
+    st["bulk_message_new"] = bulk
+    return _fp(
+        {
+            "action": "press_button",
+            "button": "back",
+            "reason": f"{reason} ({planner})",
+            "planner": planner,
+            "llm_provider": None,
+        },
+        "yubo_fixed_fc_skip_current",
+    )
+
+
 CHAT_TAB_XY = (341, 2194)
 SEND_XY = (1008, 1336)
 DIRECT_SEND_XY = (985, 1336)
@@ -308,21 +333,14 @@ def plan_yubo_fixed_first_contact(
                         },
                         "yubo_fixed_fc_send_retry",
                     )
-            bulk["awaiting_sent"] = ""
-            bulk["send_retry"] = 0
-            bulk["typed"] = False
-            st["bulk_message_new"] = bulk
-            return _fp(
-                {
-                    "action": "fail",
-                    "reason": (
-                        f"Yubo message did not send ('{pending}' still in the "
-                        f"box after retry) — stop, nothing paid ({planner})"
-                    ),
-                    "planner": planner,
-                    "llm_provider": None,
-                },
-                "yubo_fixed_fc_not_sent",
+            return _skip_contact(
+                bulk,
+                st,
+                reason=(
+                    f"Yubo message did not send ('{pending}' still in the "
+                    f"box after retry) — skipped"
+                ),
+                planner=planner,
             )
         if left == pending.lower() and blast_selected(ui_tree):
             pass  # handled by the Direct guard below (nothing was sent)
@@ -477,17 +495,11 @@ def plan_yubo_fixed_first_contact(
                 bulk["focus_tries"] = focus_tries
                 st["bulk_message_new"] = bulk
                 if focus_tries > 2:
-                    return _fp(
-                        {
-                            "action": "fail",
-                            "reason": (
-                                f"Yubo message box never took focus — stop, "
-                                f"nothing sent ({planner})"
-                            ),
-                            "planner": planner,
-                            "llm_provider": None,
-                        },
-                        "yubo_fixed_fc_focus_fail",
+                    return _skip_contact(
+                        bulk,
+                        st,
+                        reason="Yubo message box never took focus — skipped",
+                        planner=planner,
                     )
                 bulk["composer_focused"] = True
                 st["bulk_message_new"] = bulk
@@ -506,17 +518,11 @@ def plan_yubo_fixed_first_contact(
                 )
             tries = int(bulk.get("type_tries") or 0)
             if tries >= 2:
-                return _fp(
-                    {
-                        "action": "fail",
-                        "reason": (
-                            f"Yubo first-contact never landed in the box "
-                            f"after 2 tries — stop, nothing sent ({planner})"
-                        ),
-                        "planner": planner,
-                        "llm_provider": None,
-                    },
-                    "yubo_fixed_fc_type_fail",
+                return _skip_contact(
+                    bulk,
+                    st,
+                    reason="Yubo first-contact never landed in the box after 2 tries — skipped",
+                    planner=planner,
                 )
             bulk["type_tries"] = tries + 1
             bulk["typed"] = True

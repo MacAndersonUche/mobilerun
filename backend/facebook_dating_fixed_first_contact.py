@@ -23,6 +23,7 @@ try:
         _parse_compact_nodes,
         _tree_node_center,
     )
+    from messaging_skip_fallback import note_contact_skip
 except ImportError:  # pragma: no cover
     from backend.dm_heuristics import (  # type: ignore
         _compose_editable,
@@ -30,6 +31,7 @@ except ImportError:  # pragma: no cover
         _parse_compact_nodes,
         _tree_node_center,
     )
+    from backend.messaging_skip_fallback import note_contact_skip  # type: ignore
 
 
 def _fp(action: Dict[str, Any], step: str) -> Dict[str, Any]:
@@ -300,6 +302,30 @@ def _remember_sent(bulk: Dict[str, Any], name: str) -> None:
     if _norm_name(name) not in {_norm_name(x) for x in names}:
         names.append(name)
         bulk["sent_names"] = names
+
+
+def _skip_current_profile(
+    bulk: Dict[str, Any], *, name: str, reason: str, planner: str
+) -> Dict[str, Any]:
+    who = str(
+        name or bulk.get("pending_name") or bulk.get("name") or "this profile"
+    ).strip()
+    note_contact_skip(bulk, reason=reason, name=who)
+    bulk["pending_name"] = who
+    bulk["awaiting_send"] = False
+    bulk["just_sent"] = False
+    bulk["closing"] = False
+    bulk["counted_this_send"] = False
+    return _fp(
+        {
+            "action": "press_button",
+            "button": "back",
+            "reason": f"Skip {who} after messaging failure — Back, then No Thanks ({planner})",
+            "planner": planner,
+            "llm_provider": None,
+        },
+        "fb_dating_fc_skip_current",
+    )
 
 
 def _pass_center(tree: str) -> Optional[Tuple[int, int]]:
@@ -901,17 +927,11 @@ def plan_facebook_dating_fixed_first_contact(
                         },
                         "fb_dating_fc_send_retry",
                     )
-                return _fp(
-                    {
-                        "action": "fail",
-                        "reason": (
-                            f"Facebook Dating comment did not send after a retry "
-                            f"— stop, nothing paid ({planner})"
-                        ),
-                        "planner": planner,
-                        "llm_provider": None,
-                    },
-                    "fb_dating_fc_not_sent",
+                return _skip_current_profile(
+                    bulk,
+                    name=str(bulk.get("pending_name") or name or ""),
+                    reason="send_not_confirmed_after_retry",
+                    planner=planner,
                 )
             # The line left the box after Send: it went. Never type again
             # on this sheet — wait for it to close, then Back out.
@@ -1013,33 +1033,21 @@ def plan_facebook_dating_fixed_first_contact(
                         },
                         "fb_dating_fc_send_retry",
                     )
-                return _fp(
-                    {
-                        "action": "fail",
-                        "reason": (
-                            f"Facebook Dating comment did not send after a retry "
-                            f"— stop, nothing paid ({planner})"
-                        ),
-                        "planner": planner,
-                        "llm_provider": None,
-                    },
-                    "fb_dating_fc_not_sent",
+                return _skip_current_profile(
+                    bulk,
+                    name=str(bulk.get("pending_name") or name or ""),
+                    reason="send_not_confirmed_after_retry",
+                    planner=planner,
                 )
             tries = int(bulk.get("close_tries") or 0) + 1
             bulk["close_tries"] = tries
             st["bulk_message_new"] = bulk
             if tries > 2:
-                return _fp(
-                    {
-                        "action": "fail",
-                        "reason": (
-                            f"Facebook Dating comment sheet did not close "
-                            f"after send — stop, nothing paid ({planner})"
-                        ),
-                        "planner": planner,
-                        "llm_provider": None,
-                    },
-                    "fb_dating_fc_close_fail",
+                return _skip_current_profile(
+                    bulk,
+                    name=str(bulk.get("pending_name") or name or ""),
+                    reason="send_sheet_did_not_close",
+                    planner=planner,
                 )
             return _fp(
                 {
@@ -1072,17 +1080,11 @@ def plan_facebook_dating_fixed_first_contact(
                         },
                         "fb_dating_fc_focus_send",
                     )
-                return _fp(
-                    {
-                        "action": "fail",
-                        "reason": (
-                            f"Facebook Dating Send not found above the nav "
-                            f"— stop, nothing sent ({planner})"
-                        ),
-                        "planner": planner,
-                        "llm_provider": None,
-                    },
-                    "fb_dating_fc_no_send",
+                return _skip_current_profile(
+                    bulk,
+                    name=str(name or bulk.get("name") or ""),
+                    reason="send_button_missing",
+                    planner=planner,
                 )
             if send in (LIKE_XY, PASS_XY, EXPLORE_XY):
                 return _fp(
@@ -1128,17 +1130,11 @@ def plan_facebook_dating_fixed_first_contact(
             bulk["focus_tries"] = tries
             st["bulk_message_new"] = bulk
             if tries > 2:
-                return _fp(
-                    {
-                        "action": "fail",
-                        "reason": (
-                            f"Facebook Dating comment box never took focus "
-                            f"— stop, nothing sent ({planner})"
-                        ),
-                        "planner": planner,
-                        "llm_provider": None,
-                    },
-                    "fb_dating_fc_focus_fail",
+                return _skip_current_profile(
+                    bulk,
+                    name=str(name or bulk.get("name") or ""),
+                    reason="focus_failed",
+                    planner=planner,
                 )
             return _fp(
                 {
@@ -1155,17 +1151,11 @@ def plan_facebook_dating_fixed_first_contact(
             )
         tries = int(bulk.get("type_tries") or 0)
         if tries >= 2:
-            return _fp(
-                {
-                    "action": "fail",
-                    "reason": (
-                        f"Facebook Dating comment never landed in the box "
-                        f"after 2 tries — stop, nothing sent ({planner})"
-                    ),
-                    "planner": planner,
-                    "llm_provider": None,
-                },
-                "fb_dating_fc_type_fail",
+            return _skip_current_profile(
+                bulk,
+                name=str(name or bulk.get("name") or ""),
+                reason="type_failed",
+                planner=planner,
             )
         bulk["type_tries"] = tries + 1
         bulk["typed"] = True

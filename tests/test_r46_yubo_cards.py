@@ -171,8 +171,10 @@ def test_text_still_in_box_retries_once_then_moves_on():
     a = _p(TYPED, st)
     assert a["fastpath_step"] == "yubo_card_send_retry"
     a = _p(TYPED, st)
-    assert a["fastpath_step"] == "yubo_card_close_sheet"
+    assert a["fastpath_step"] == "yubo_card_skip_current"
+    assert a["action"] == "press_button" and a.get("button") == "back"
     assert st["yubo_card"]["sent"] == 0
+    assert st["yubo_card"]["skipped_n"] == 1
 
 
 def test_chats_screen_goes_to_deck_tab_not_conversations():

@@ -168,6 +168,33 @@ def test_live_empty_box_retypes_never_sends():
     assert not st["bulk_message_new"].get("awaiting_sent")
 
 
+def test_still_in_box_after_retry_skips_current_contact():
+    tree = (FIX / "yubo_say_hello_typed.xml").read_text(encoding="utf-8")
+    st = {
+        "bulk_message_new": {
+            "done": 0,
+            "typed": True,
+            "awaiting_sent": "hey how are you",
+            "send_retry": 1,
+            "text": "hey how are you",
+        }
+    }
+    act = plan_yubo_fixed_first_contact(
+        "send 2 first contact messages on Yubo",
+        tree,
+        ["Yubo Send first-contact 1/2", "Yubo Send again"],
+        state=st,
+        dry_run=False,
+        message="hey how are you",
+        target=2,
+    )
+    assert act is not None
+    assert act.get("fastpath_step") == "yubo_fixed_fc_skip_current"
+    assert act.get("action") == "press_button"
+    assert act.get("button") == "back"
+    assert st["bulk_message_new"]["skipped_n"] == 1
+
+
 def test_new_friends_taps_person_not_reactions_or_infinity():
     tree = (FIX / "yubo_new_friends.xml").read_text(encoding="utf-8")
     act = plan_yubo_fixed_first_contact(
