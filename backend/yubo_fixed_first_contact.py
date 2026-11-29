@@ -3,7 +3,7 @@
 Verified on the S21+ (1080x2400), 23 Nov 2026:
   bethany — "hey how are you" sent, yellow check, Chat preview
             "You: hey how are you · now". Yubucks stayed 150.
-  K       — "hello pretty lady" sent, yellow check.
+  K       — "hello miss" sent, yellow check.
 
 Route: Chat tab → New friends tile (never Reactions / Infinity / Yubucks /
 gift / rocket) → type a message-bank line in Aa → send at (1008, 1336).
@@ -49,7 +49,7 @@ def _skip_contact(
     bulk["awaiting_sent"] = ""
     bulk["send_retry"] = 0
     bulk["typed"] = False
-    bulk["composer_focused"] = False
+    bulk["type_tries"] = 0
     st["bulk_message_new"] = bulk
     return _fp(
         {
@@ -87,11 +87,10 @@ def allowed_message(
     profile_name: str = "",
     store: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """Saved portal opener templates only (no MESSAGE_BANK / file defaults).
+    """Portal opener library first; MESSAGE_BANK if library empty/unreachable.
 
     When ``store`` is given, stick the chosen line on ``store['text']`` for
     that person so every planner step reuses it (no mid-send re-pick).
-    Returns ``""`` when no enabled saved templates exist.
     """
     try:
         from mobilerun.dating.openers import sticky_first_contact_text
@@ -407,22 +406,6 @@ def plan_yubo_fixed_first_contact(
         return select_direct
 
     text = allowed_message(message, state=st, store=bulk)
-    if not str(text or "").strip():
-        st["messaging_skip_reason"] = "no saved templates"
-        return _fp(
-            {
-                "action": "done",
-                "reason": (
-                    f"Yubo first-contact skipped — no saved templates "
-                    f"({int(bulk.get('done') or 0)}/{cap}) ({planner})"
-                ),
-                "planner": planner,
-                "llm_provider": None,
-                "dry_run": bool(dry_run),
-                "stopped_reason": "no_saved_templates",
-            },
-            "yubo_fixed_fc_no_saved_templates",
-        )
     on_direct = "direct" in _blob(ui_tree) and "blast" in _blob(ui_tree)
     on_hello = _on_say_hello(ui_tree) or (
         _composer(ui_tree) is not None and "say hello" in _blob(ui_tree)
@@ -470,63 +453,21 @@ def plan_yubo_fixed_first_contact(
         # PR #83 rule, every app (video, 24 Nov 2026): Send only when the
         # exact line is verified in the box. A type that never landed
         # retypes (bounded) — it must never reach Send.
-        # Tagged/FB (prod 29 Nov): focus the composer before type — after
-        # Direct the tile can steal focus and input_text leaves the box
-        # empty (task_f65c541f535d4f74).
-        edit_xy = _composer(ui_tree)
-        if not edit_xy:
-            return _fp(
-                {
-                    "action": "wait",
-                    "seconds": 1.0,
-                    "delay_s": 1.0,
-                    "reason": f"Waiting for the Yubo message box ({planner})",
-                    "planner": planner,
-                    "llm_provider": None,
-                },
-                "yubo_fixed_fc_wait_composer",
-            )
         box = composer_text(ui_tree)
         if not bulk.get("typed") or box.lower() != text.lower():
-            # Always tap once before type — tree focused=True is unreliable
-            # after Direct (prod task_32e93b45c713cba5).
-            if not bulk.get("composer_focused"):
-                focus_tries = int(bulk.get("focus_tries") or 0) + 1
-                bulk["focus_tries"] = focus_tries
-                st["bulk_message_new"] = bulk
-                if focus_tries > 2:
-                    return _skip_contact(
-                        bulk,
-                        st,
-                        reason="Yubo message box never took focus — skipped",
-                        planner=planner,
-                    )
-                bulk["composer_focused"] = True
-                st["bulk_message_new"] = bulk
-                return _fp(
-                    {
-                        "action": "tap",
-                        "x": int(edit_xy[0]),
-                        "y": int(edit_xy[1]),
-                        "reason": (
-                            f"Focus the Yubo message box before typing ({planner})"
-                        ),
-                        "planner": planner,
-                        "llm_provider": None,
-                    },
-                    "yubo_fixed_fc_focus",
-                )
             tries = int(bulk.get("type_tries") or 0)
             if tries >= 2:
                 return _skip_contact(
                     bulk,
                     st,
-                    reason="Yubo first-contact never landed in the box after 2 tries — skipped",
+                    reason=(
+                        "Yubo first-contact never landed in the box after 2 "
+                        "tries — skipped"
+                    ),
                     planner=planner,
                 )
             bulk["type_tries"] = tries + 1
             bulk["typed"] = True
-            # Keep focus_tries across focus-miss type errors (see yubo cards).
             st["bulk_message_new"] = bulk
             return _fp(
                 {
@@ -536,8 +477,6 @@ def plan_yubo_fixed_first_contact(
                     "planner": planner,
                     "llm_provider": None,
                     "clear": True,
-                    "x": int(edit_xy[0]),
-                    "y": int(edit_xy[1]),
                 },
                 "yubo_fixed_fc_type",
             )

@@ -57,42 +57,31 @@ def test_detectors():
     assert not sent_seen(TYPED, "hey how are you")  # text in the box doesn't count
 
 
-def test_always_focuses_composer_even_when_tree_says_focused():
-    """Prod task_32e93b45c713cba5: tree focused=True still failed input_text.
-
-    After Direct, always tap the EditText once before type — do not trust
-    the focused flag.
-    """
+def test_direct_then_types_without_focus_step():
+    """Last-good path (task_dab6f415fef4c7b5 on 6f9092ab): Direct → Typed."""
     st: dict = {}
     _p(DECK, st)
-    a = _p(DIRECT, st)  # Direct already selected fixture
-    # First sheet tick after open may select Direct or focus; drive to focus.
+    a = _p(DIRECT, st)
     if a["fastpath_step"] == "yubo_card_select_direct":
         a = _p(DIRECT, st)
-    assert a["fastpath_step"] == "yubo_card_focus_composer"
-    assert a["action"] == "tap" and a.get("x") == 466 and a.get("y") == 1334
-    a = _p(DIRECT, st)
     assert a["fastpath_step"] == "yubo_card_type"
     assert a["text"] == "hey how are you" and a.get("clear") is True
-    assert a.get("x") == 466 and a.get("y") == 1334
+    assert a.get("x") is None and a.get("y") is None
 
 
 def test_full_card_cycle_two_messages():
     st: dict = {}
-    # Extra DIRECT after select_direct → focus, then DIRECT → type.
     seq = [
         DECK,
         BLAST,
-        DIRECT,  # focus
-        DIRECT,  # type
+        DIRECT,
         TYPED,
         SENT,
         DIRECT,
         DECK,
         DECK2,
         BLAST,
-        DIRECT,  # focus
-        DIRECT,  # type
+        DIRECT,
         TYPED,
         SENT,
         DIRECT,
@@ -101,24 +90,22 @@ def test_full_card_cycle_two_messages():
     ]
     acts = [_p(t, st) for t in seq]
     steps = [a["fastpath_step"] for a in acts]
-    assert steps[:7] == [
+    assert steps[:6] == [
         "yubo_card_open_send",
         "yubo_card_select_direct",
-        "yubo_card_focus_composer",
         "yubo_card_type",
         "yubo_card_send",
         "yubo_card_close_sheet",
         "yubo_card_close_sheet",
     ]
     assert _xy(acts[0]) == (210, 2000)  # the pill, not the rocket
-    assert acts[3]["text"] == "hey how are you" and acts[3]["clear"] is True
-    assert acts[3].get("x") == 466 and acts[3].get("y") == 1334
-    assert _xy(acts[4]) == SEND_XY
-    assert steps[7] == "yubo_card_fixed_like_swipe"
-    assert acts[7]["x2"] > acts[7]["x1"]  # right swipe
-    assert steps[8] == "yubo_card_open_send"  # next card appeared → repeat
+    assert acts[2]["text"] == "hey how are you" and acts[2]["clear"] is True
+    assert _xy(acts[3]) == SEND_XY
+    assert steps[6] == "yubo_card_fixed_like_swipe"
+    assert acts[6]["x2"] > acts[6]["x1"]  # right swipe
+    assert steps[7] == "yubo_card_open_send"  # next card appeared → repeat
     assert st["yubo_card"]["sent"] == 2
-    assert "yubo_card_focus_composer" in steps
+    assert "yubo_card_focus_composer" not in steps
     assert acts[-1]["action"] == "done" and "2/2" in acts[-1]["reason"]
     for a in acts:
         assert _xy(a) not in PAID
@@ -140,7 +127,7 @@ def test_never_types_or_sends_on_blast():
 def test_sheet_closing_to_deck_counts_as_sent_and_never_more_than_n_sends():
     """r48: the sheet closing back to the card after the up arrow = sent."""
     st: dict = {}
-    for t in (DECK, DIRECT, DIRECT, TYPED):
+    for t in (DECK, DIRECT, TYPED):
         _p(t, st, target=1)
     a = _p(DECK, st, target=1)  # sheet closed back to the same card
     assert a["fastpath_step"] == "yubo_card_fixed_like_swipe"  # no waits
@@ -152,21 +139,21 @@ def test_sheet_closing_to_deck_counts_as_sent_and_never_more_than_n_sends():
 def test_unknown_screen_after_send_waits_then_not_counted():
     blank = '<hierarchy packages="co.yellw.yellowapp"><w p="co.yellw.yellowapp"><n t="?" xy="1,1"/></w></hierarchy>'
     st: dict = {}
-    for t in (DECK, DIRECT, DIRECT, TYPED):
+    for t in (DECK, DIRECT, TYPED):
         _p(t, st, target=1)
     waits = [_p(blank, st, target=1) for _ in range(3)]
     assert all(w["action"] == "wait" and w["_no_llm_handoff"] for w in waits)
-    _p(blank, st, target=1)
+    a = _p(blank, st, target=1)
+    assert a["fastpath_step"] == "yubo_card_skip_current"
     assert st["yubo_card"]["sent"] == 0 and st["yubo_card"]["unconfirmed"] == 1
+    assert st["yubo_card"]["skipped_n"] == 1
     a = _p(DECK, st, target=1)
     assert a["fastpath_step"] == "yubo_card_fixed_like_swipe"  # still swiped once
-    a = _p(DECK2, st, target=1)
-    assert a["action"] == "done" and "never more than 1" in a["reason"]
 
 
-def test_text_still_in_box_retries_once_then_moves_on():
+def test_text_still_in_box_retries_once_then_skips():
     st: dict = {}
-    for t in (DECK, DIRECT, DIRECT, TYPED):
+    for t in (DECK, DIRECT, TYPED):
         _p(t, st)
     a = _p(TYPED, st)
     assert a["fastpath_step"] == "yubo_card_send_retry"
@@ -177,32 +164,17 @@ def test_text_still_in_box_retries_once_then_moves_on():
     assert st["yubo_card"]["skipped_n"] == 1
 
 
-def test_focus_miss_refund_refocuses_then_skips_after_focus_budget():
-    """Prod task_f922f155f0a3bf9a: focus-miss must not burn typed_n into skip."""
+def test_type_never_lands_after_retries_skips_card():
     st: dict = {}
-    a = _p(DECK, st)
-    assert a["fastpath_step"] == "yubo_card_open_send"
+    _p(DECK, st)
     a = _p(DIRECT, st)
     if a["fastpath_step"] == "yubo_card_select_direct":
         a = _p(DIRECT, st)
-    assert a["fastpath_step"] == "yubo_card_focus_composer"
-    a = _p(DIRECT, st)
     assert a["fastpath_step"] == "yubo_card_type"
     assert st["yubo_card"]["typed_n"] == 1
-    # Simulate execute_action focus miss: refund typed_n, clear focused.
-    ca._reset_compose_focus_after_type_error(
-        st, "input_text failed - focus a text field"
-    )
-    assert st["yubo_card"]["typed_n"] == 0
-    assert st["yubo_card"]["composer_focused"] is False
-    a = _p(DIRECT, st)
-    assert a["fastpath_step"] == "yubo_card_focus_composer"
     a = _p(DIRECT, st)
     assert a["fastpath_step"] == "yubo_card_type"
-    ca._reset_compose_focus_after_type_error(
-        st, "input_text failed - focus a text field"
-    )
-    # focus_tries already at 2; next focus attempt exceeds budget → skip once.
+    assert st["yubo_card"]["typed_n"] == 2
     a = _p(DIRECT, st)
     assert a["fastpath_step"] == "yubo_card_skip_current"
     assert st["yubo_card"]["skipped_n"] == 1
