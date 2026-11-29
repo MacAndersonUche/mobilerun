@@ -277,7 +277,7 @@ safety scan
 <!-- LATEST_APK_START -->
 ## 📱 Install Latest Android App
 
-**Version:** 1.0.591 | **Build:** [#591](https://github.com/MacAndersonUche/mobilerun/actions/runs/46171429147) | **Commit:** [`43673bd`](https://github.com/MacAndersonUche/mobilerun/commit/43673bd8e4ae5440584b2ef7a5e8114b0b6d0a2e)
+**Version:** 1.0.598 | **Build:** [#598](https://github.com/MacAndersonUche/mobilerun/actions/runs/46304239338) | **Commit:** [`f5f26d1`](https://github.com/MacAndersonUche/mobilerun/commit/f5f26d18b284fc009d0f36ba47eeb7fc0f1073bf)
 
 [![Release](https://img.shields.io/badge/download-mobilerun.apk-blue?style=for-the-badge&logo=android)](https://github.com/MacAndersonUche/mobilerun/releases/latest/download/mobilerun.apk)
 
@@ -297,7 +297,7 @@ safety scan
 |--------|------|
 | **Latest APK** | [mobilerun.apk](https://github.com/MacAndersonUche/mobilerun/releases/latest/download/mobilerun.apk) |
 | **All Releases** | [View all releases](https://github.com/MacAndersonUche/mobilerun/releases) |
-| **This Build** | [Release apk-591](https://github.com/MacAndersonUche/mobilerun/releases/tag/apk-591) |
+| **This Build** | [Release apk-598](https://github.com/MacAndersonUche/mobilerun/releases/tag/apk-598) |
 
 ### Installation Notes
 
