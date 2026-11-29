@@ -688,6 +688,38 @@ def _tagged_send_zone(action: Dict[str, Any], tree: str, x: int, y: int) -> bool
     )
 
 
+def _yubo_send_zone(action: Dict[str, Any], tree: str, x: int, y: int) -> bool:
+    """Direct-sheet up arrow when the dump omitted the unlabeled send View.
+
+    task_8816986a7b6fe90a (post-#146 clamp): planner emitted SEND_XY
+    (986,1335) after typing, but the fresh tree had no node at that point
+    → tap firewall soft-recover swallowed the send (missing step n, phase
+    already awaiting_sent → wait_sent×3 → skip). 00:41 baseline
+    (task_dab6f415fef4c7b5) tapped ~978–993,1327–1342 successfully.
+    Allow the known arrow band on a Direct sheet so the tap proceeds.
+    """
+    step = str(
+        action.get("fastpath_step") or action.get("_fastpath_step") or ""
+    ).lower()
+    blob = (str(action.get("reason") or "") + " " + step).lower()
+    if (
+        step not in ("yubo_card_send", "yubo_card_send_retry")
+        and "up arrow" not in blob
+    ):
+        return False
+    # 00:41 good sends + SEND_XY=(986,1335); keep out of the keyboard band.
+    if not (900 <= int(x) <= 1080 and 1200 <= int(y) <= 1500):
+        return False
+    low = (tree or "").lower()
+    return (
+        "co.yellw" in low
+        or "direct" in low
+        or "blast" in low
+        or 'e="1"' in low  # compact editable composer
+        or "edittext" in low
+    )
+
+
 def guard_tap_action(
     action: Dict[str, Any],
     tree: str,
@@ -855,6 +887,10 @@ def guard_tap_action(
     if resolved is None and _tagged_send_zone(action, tree, x, y):
         out = dict(action)
         out["_tap_firewall"] = "tagged_send_zone"
+        return out
+    if resolved is None and _yubo_send_zone(action, tree, x, y):
+        out = dict(action)
+        out["_tap_firewall"] = "yubo_send_zone"
         return out
 
     # (2) Overlay up → refuse nav / underneath taps (Chats under Crush sheet).
