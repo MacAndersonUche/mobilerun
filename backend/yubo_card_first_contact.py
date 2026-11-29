@@ -14,8 +14,10 @@ Per card:
      NOT count (task_c6bfe86c: missed send + deck looked like success).
   5. Swipe the card right only after confirm or a genuine skip; never swipe
      after a half-typed line as if it sent.
-  6. Type with humanize=False (one paste). If the box is still a prefix of
-     the line, wait once then clear+retype once; only then skip.
+  6. Type like the 00:41 good run (default humanize chunked IME). If the
+     box is still a prefix of the line, wait once then clear+retype once;
+     only then skip. Do NOT pass humanize=False — one-shot paste leaves
+     Yubo Direct empty (task_61621f57046c6fcd text_missing).
 
 Coordinates (S21+ 1080x2400):
   "Send a message" pill (260, 2000) — 19 Nov map, text node used when present.
@@ -376,7 +378,9 @@ def plan_yubo_card_first_contact(
                     seconds=1.2,
                     delay_s=1.2,
                 )
-            # One clear+retype (paste). Only skip after that genuine retry fails.
+            # Clear+retype with the same 00:41 humanize path (default True).
+            # humanize=False one-shot commit leaves the Direct box empty on
+            # Mac's phone (task_61621f57046c6fcd). Only skip after retry fails.
             if int(yc.get("typed_n") or 0) < 2:
                 yc["typed_n"] = int(yc.get("typed_n") or 0) + 1
                 return _act(
@@ -385,7 +389,6 @@ def plan_yubo_card_first_contact(
                     f"Type '{text}' in the Direct box",
                     text=text,
                     clear=True,
-                    humanize=False,
                 )
             return _skip_current_card(
                 yc,
