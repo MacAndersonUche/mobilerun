@@ -43,6 +43,8 @@ def test_real_direct_sheet_is_direct_not_blast_and_types():
     st: dict = {}
     _p(DECK, st)
     a = _p(REAL_DIRECT, st)
+    assert a["fastpath_step"] == "yubo_card_focus_composer"
+    a = _p(REAL_DIRECT, st)
     assert a["action"] == "type" and a["text"] == "hey how are you"
 
 
@@ -52,11 +54,13 @@ def test_five_cards_five_counted_no_waits():
     for i in range(5):
         card = DECK if i % 2 == 0 else DECK2
         nxt = DECK2 if i % 2 == 0 else DECK
-        seq += [card, REAL_DIRECT, TYPED, card, nxt]
+        # focus then type on Direct (always-focus after open/select)
+        seq += [card, REAL_DIRECT, REAL_DIRECT, TYPED, card, nxt]
     acts = [_p(t, st) for t in seq]
     steps = [a["fastpath_step"] for a in acts]
     assert "yubo_card_wait_sent" not in steps
     assert steps.count("yubo_card_send") == 5
+    assert steps.count("yubo_card_focus_composer") == 5
     assert st["yubo_card"]["sent"] == 5
     assert acts[-1]["action"] == "done" and "5/5" in acts[-1]["reason"]
     assert all(a["action"] != "press_button" or a.get("button") == "back" for a in acts)

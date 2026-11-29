@@ -57,20 +57,20 @@ def test_detectors():
     assert not sent_seen(TYPED, "hey how are you")  # text in the box doesn't count
 
 
-def test_unfocused_direct_box_focuses_before_type():
-    """Prod 29 Nov task_f65c541f: Direct tile steals focus → empty type.
+def test_always_focuses_composer_even_when_tree_says_focused():
+    """Prod task_32e93b45c713cba5: tree focused=True still failed input_text.
 
-    Mirror Tagged: tap the EditText before issuing type, and pass composer xy.
+    After Direct, always tap the EditText once before type — do not trust
+    the focused flag.
     """
-    # Fixture EditText is focused (f=1); strip focus to simulate post-Direct.
-    unfocused = DIRECT.replace('e="1" f="1"', 'e="1"')
-    assert 'f="1"' not in unfocused or unfocused.count('f="1"') < DIRECT.count('f="1"')
     st: dict = {}
     _p(DECK, st)
-    a = _p(unfocused, st)
+    a = _p(DIRECT, st)  # Direct already selected fixture
+    # First sheet tick after open may select Direct or focus; drive to focus.
+    if a["fastpath_step"] == "yubo_card_select_direct":
+        a = _p(DIRECT, st)
     assert a["fastpath_step"] == "yubo_card_focus_composer"
-    assert a["action"] == "tap" and a.get("x") and a.get("y")
-    # After focus, type with composer coordinates (Tagged pattern).
+    assert a["action"] == "tap" and a.get("x") == 466 and a.get("y") == 1334
     a = _p(DIRECT, st)
     assert a["fastpath_step"] == "yubo_card_type"
     assert a["text"] == "hey how are you" and a.get("clear") is True
@@ -79,17 +79,20 @@ def test_unfocused_direct_box_focuses_before_type():
 
 def test_full_card_cycle_two_messages():
     st: dict = {}
+    # Extra DIRECT after select_direct → focus, then DIRECT → type.
     seq = [
         DECK,
         BLAST,
-        DIRECT,
+        DIRECT,  # focus
+        DIRECT,  # type
         TYPED,
         SENT,
         DIRECT,
         DECK,
         DECK2,
         BLAST,
-        DIRECT,
+        DIRECT,  # focus
+        DIRECT,  # type
         TYPED,
         SENT,
         DIRECT,
@@ -98,23 +101,24 @@ def test_full_card_cycle_two_messages():
     ]
     acts = [_p(t, st) for t in seq]
     steps = [a["fastpath_step"] for a in acts]
-    assert steps[:6] == [
+    assert steps[:7] == [
         "yubo_card_open_send",
         "yubo_card_select_direct",
+        "yubo_card_focus_composer",
         "yubo_card_type",
         "yubo_card_send",
         "yubo_card_close_sheet",
         "yubo_card_close_sheet",
     ]
     assert _xy(acts[0]) == (210, 2000)  # the pill, not the rocket
-    assert acts[2]["text"] == "hey how are you" and acts[2]["clear"] is True
-    assert acts[2].get("x") == 466 and acts[2].get("y") == 1334
-    assert _xy(acts[3]) == SEND_XY
-    assert steps[6] == "yubo_card_fixed_like_swipe"
-    assert acts[6]["x2"] > acts[6]["x1"]  # right swipe
-    assert steps[7] == "yubo_card_open_send"  # next card appeared → repeat
+    assert acts[3]["text"] == "hey how are you" and acts[3]["clear"] is True
+    assert acts[3].get("x") == 466 and acts[3].get("y") == 1334
+    assert _xy(acts[4]) == SEND_XY
+    assert steps[7] == "yubo_card_fixed_like_swipe"
+    assert acts[7]["x2"] > acts[7]["x1"]  # right swipe
+    assert steps[8] == "yubo_card_open_send"  # next card appeared → repeat
     assert st["yubo_card"]["sent"] == 2
-    assert steps[13] == "yubo_card_fixed_like_swipe"
+    assert "yubo_card_focus_composer" in steps
     assert acts[-1]["action"] == "done" and "2/2" in acts[-1]["reason"]
     for a in acts:
         assert _xy(a) not in PAID
@@ -136,7 +140,7 @@ def test_never_types_or_sends_on_blast():
 def test_sheet_closing_to_deck_counts_as_sent_and_never_more_than_n_sends():
     """r48: the sheet closing back to the card after the up arrow = sent."""
     st: dict = {}
-    for t in (DECK, DIRECT, TYPED):
+    for t in (DECK, DIRECT, DIRECT, TYPED):
         _p(t, st, target=1)
     a = _p(DECK, st, target=1)  # sheet closed back to the same card
     assert a["fastpath_step"] == "yubo_card_fixed_like_swipe"  # no waits
@@ -148,7 +152,7 @@ def test_sheet_closing_to_deck_counts_as_sent_and_never_more_than_n_sends():
 def test_unknown_screen_after_send_waits_then_not_counted():
     blank = '<hierarchy packages="co.yellw.yellowapp"><w p="co.yellw.yellowapp"><n t="?" xy="1,1"/></w></hierarchy>'
     st: dict = {}
-    for t in (DECK, DIRECT, TYPED):
+    for t in (DECK, DIRECT, DIRECT, TYPED):
         _p(t, st, target=1)
     waits = [_p(blank, st, target=1) for _ in range(3)]
     assert all(w["action"] == "wait" and w["_no_llm_handoff"] for w in waits)
@@ -162,7 +166,7 @@ def test_unknown_screen_after_send_waits_then_not_counted():
 
 def test_text_still_in_box_retries_once_then_moves_on():
     st: dict = {}
-    for t in (DECK, DIRECT, TYPED):
+    for t in (DECK, DIRECT, DIRECT, TYPED):
         _p(t, st)
     a = _p(TYPED, st)
     assert a["fastpath_step"] == "yubo_card_send_retry"

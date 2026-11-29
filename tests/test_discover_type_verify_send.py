@@ -297,11 +297,12 @@ def test_executor_passes_humanize_false_for_discover_paste(monkeypatch):
     import backend.device_rpc as rpc
     import backend.message_text_guard as guard
 
-    seen: dict = {}
+    calls: list = []
 
     def fake_call_device(device_id, command, params=None, timeout_s=25.0, **kw):
-        seen["command"] = command
-        seen["params"] = dict(params or {})
+        calls.append((command, dict(params or {})))
+        if command in ("ui_tree", "get_ui_tree"):
+            return {"ok": True, "tree": "", "package": "co.yellw.yellowapp"}
         return {"ok": True, "via": "a11y", "acked": True}
 
     monkeypatch.setattr(rpc, "call_device", fake_call_device)
@@ -315,10 +316,12 @@ def test_executor_passes_humanize_false_for_discover_paste(monkeypatch):
             "text": "hi miss you look beautiful",
             "clear": True,
             "humanize": False,
+            "x": 100,
+            "y": 200,
         },
     )
-    assert seen["command"] == "input_text"
-    assert seen["params"]["humanize"] is False
+    typed = [c for c in calls if c[0] == "input_text"]
+    assert typed and typed[0][1]["humanize"] is False
     assert "Typed" in out
 
 
@@ -327,11 +330,12 @@ def test_executor_defaults_humanize_true(monkeypatch):
     import backend.device_rpc as rpc
     import backend.message_text_guard as guard
 
-    seen: dict = {}
+    calls: list = []
 
     def fake_call_device(device_id, command, params=None, timeout_s=25.0, **kw):
-        seen["command"] = command
-        seen["params"] = dict(params or {})
+        calls.append((command, dict(params or {})))
+        if command in ("ui_tree", "get_ui_tree"):
+            return {"ok": True, "tree": "", "package": "co.yellw.yellowapp"}
         return {"ok": True, "via": "ime", "acked": True}
 
     monkeypatch.setattr(rpc, "call_device", fake_call_device)
@@ -340,26 +344,43 @@ def test_executor_defaults_humanize_true(monkeypatch):
     )
     out = ca.execute_action(
         "test-device",
-        {"action": "type", "text": "hey how are you", "clear": True},
+        {"action": "type", "text": "hey how are you", "clear": True, "x": 1, "y": 2},
     )
-    assert seen["command"] == "input_text"
-    assert seen["params"]["humanize"] is True
+    typed = [c for c in calls if c[0] == "input_text"]
+    assert typed and typed[0][1]["humanize"] is True
     assert "Typed" in out
 
 
-def test_executor_taps_composer_xy_before_type(monkeypatch):
-    """Yubo/Tagged pass composer (x,y) on type — tap focus before input_text."""
+def test_executor_taps_live_edittext_before_type(monkeypatch):
+    """Fresh-tree EditText center is preferred over stale planner xy."""
     import backend.cloud_agent as ca
     import backend.device_rpc as rpc
     import backend.message_text_guard as guard
 
     calls: list = []
+    tree = (
+        '<hierarchy packages="co.yellw.yellowapp">'
+        '<w p="co.yellw.yellowapp">'
+        '<n t="Direct" xy="802,543"/>'
+        '<n cls="EditText" e="1" xy="466,1334" b="42,1271,891,1397"/>'
+        "</w></hierarchy>"
+    )
 
     def fake_call_device(device_id, command, params=None, timeout_s=25.0, **kw):
         calls.append((command, dict(params or {})))
+        if command in ("ui_tree", "get_ui_tree"):
+            return {"ok": True, "tree": tree, "package": "co.yellw.yellowapp"}
         return {"ok": True, "via": "a11y", "acked": True}
 
     monkeypatch.setattr(rpc, "call_device", fake_call_device)
+    monkeypatch.setattr(
+        ca,
+        "_fetch_ui_tree_retry",
+        lambda device_id, call_device, attempts=2: {
+            "tree": tree,
+            "package": "co.yellw.yellowapp",
+        },
+    )
     monkeypatch.setattr(
         guard, "enforce_message_text", lambda action, instr, **kw: action
     )
@@ -367,12 +388,14 @@ def test_executor_taps_composer_xy_before_type(monkeypatch):
         "test-device",
         {
             "action": "type",
-            "text": "Hey there, what's something that made you laugh lately?",
+            "text": "Morning check-in: tea, coffee, or still negotiating with the alarm?",
             "clear": True,
-            "x": 466,
-            "y": 1334,
+            "x": 1,
+            "y": 2,  # stale — live EditText should win
         },
     )
-    assert calls[0][0] == "tap" and calls[0][1]["x"] == 466 and calls[0][1]["y"] == 1334
-    assert calls[1][0] == "input_text"
+    taps = [c for c in calls if c[0] == "tap"]
+    typed = [c for c in calls if c[0] == "input_text"]
+    assert taps and taps[0][1]["x"] == 466 and taps[0][1]["y"] == 1334
+    assert typed
     assert "Typed" in out

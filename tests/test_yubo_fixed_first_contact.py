@@ -59,13 +59,24 @@ def test_live_types_then_sends_not_yubucks():
         target=2,
     )
     assert act is not None
+    # Always focus once even when the fixture EditText is focused.
+    assert act.get("fastpath_step") == "yubo_fixed_fc_focus"
+    act = plan_yubo_fixed_first_contact(
+        "send 2 first contact messages on Yubo",
+        tree,
+        ["Focus the Yubo message box"],
+        state=st,
+        dry_run=False,
+        message="hey how are you",
+        target=2,
+    )
     assert act.get("action") == "type"
     assert act.get("text") == "hey how are you"
     assert act.get("x") == 666 and act.get("y") == 1335
 
 
 def test_unfocused_composer_focuses_before_type():
-    """Same Tagged/FB rule as the card path: never type without focus."""
+    """Always focus before type — tree focused flag is ignored."""
     tree = (FIX / "yubo_say_hello.xml").read_text(encoding="utf-8")
     unfocused = tree.replace('e="1" f="1"', 'e="1"', 1)
     if unfocused == tree:
@@ -83,7 +94,6 @@ def test_unfocused_composer_focuses_before_type():
     assert act is not None
     assert act.get("fastpath_step") == "yubo_fixed_fc_focus"
     assert act.get("action") == "tap" and act.get("x") == 666
-    # Focused empty box → type with composer xy (Tagged pattern).
     act2 = plan_yubo_fixed_first_contact(
         "send 2 first contact messages on Yubo",
         tree,
@@ -134,7 +144,14 @@ def test_live_empty_box_retypes_never_sends():
     # PR #83 rule on Yubo too: the type never landed, so Send must NOT be
     # tapped — retype, bounded, and nothing counts as sent.
     tree = (FIX / "yubo_say_hello.xml").read_text(encoding="utf-8")
-    st = {"bulk_message_new": {"done": 0, "typed": True, "text": "hey how are you"}}
+    st = {
+        "bulk_message_new": {
+            "done": 0,
+            "typed": True,
+            "composer_focused": True,
+            "text": "hey how are you",
+        }
+    }
     act = plan_yubo_fixed_first_contact(
         "send 2 first contact messages on Yubo",
         tree,
