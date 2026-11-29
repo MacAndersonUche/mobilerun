@@ -168,7 +168,12 @@ def merge_with_defaults(
     *,
     defaults: Optional[OpenerLibrary] = None,
 ) -> OpenerLibrary:
-    """User library wins; empty user → seed from file defaults."""
+    """User library wins; empty user → seed from file defaults.
+
+    Portal settings UI / seed loads may still use this. Fixed runners and
+    job attach paths must use ``library_from_saved`` instead so file defaults
+    never become the live message bank.
+    """
     base = defaults or load_default_library()
     if not user_data:
         return deepcopy(base)
@@ -176,6 +181,42 @@ def merge_with_defaults(
     if not lib.templates:
         lib.templates = list(base.templates)
     return lib
+
+
+NO_SAVED_TEMPLATES_REASON = "no saved templates"
+
+
+def library_from_saved(user_data: Optional[Dict[str, Any]]) -> OpenerLibrary:
+    """Load ONLY the saved template list — never merge ``dating_openers.json``."""
+    if isinstance(user_data, dict) and isinstance(user_data.get("templates"), list):
+        return OpenerLibrary.from_dict(user_data)
+    return OpenerLibrary(templates=[])
+
+
+def has_enabled_saved_templates(state_or_lib: Optional[Any]) -> bool:
+    """True when a job/state opener_library has at least one enabled template."""
+    raw = state_or_lib
+    if isinstance(state_or_lib, dict) and "templates" not in state_or_lib:
+        raw = state_or_lib.get("opener_library")
+    lib = library_from_saved(raw if isinstance(raw, dict) else None)
+    return bool(lib.active_templates())
+
+
+def seed_child_opener_library(
+    parent: Optional[Dict[str, Any]], child: Optional[Dict[str, Any]]
+) -> None:
+    """Copy job-level opener_library into a nested planner state if missing."""
+    if not isinstance(parent, dict) or not isinstance(child, dict):
+        return
+    if child.get("opener_library"):
+        return
+    lib = parent.get("opener_library")
+    if isinstance(lib, dict):
+        child["opener_library"] = deepcopy(lib)
+    if parent.get("no_saved_templates"):
+        child["no_saved_templates"] = True
+    if parent.get("messaging_skip_reason"):
+        child["messaging_skip_reason"] = parent.get("messaging_skip_reason")
 
 
 def bucket_for_local_time(now: Optional[datetime] = None) -> str:
@@ -417,7 +458,7 @@ def _honeyboard_keyable(text: str) -> bool:
 
 def pick_runner_first_contact_text(
     *,
-    fallback_bank: Sequence[str],
+    fallback_bank: Sequence[str] = (),
     message: str = "",
     state: Optional[Dict[str, Any]] = None,
     now: Optional[datetime] = None,
@@ -426,17 +467,18 @@ def pick_runner_first_contact_text(
     profile_name: Optional[str] = None,
     rng: Optional[random.Random] = None,
     require_keyable: bool = False,
+    allow_bank_fallback: bool = False,
 ) -> str:
     """
-    Single source for fixed first-contact runners: portal opener library.
+    Single source for fixed first-contact runners: saved opener templates only.
 
-    Falls back to ``fallback_bank`` (legacy MESSAGE_BANK) when the library is
-    empty or unreachable. Persists rotation state on ``state['opener_library']``
-    when a state dict is provided.
+    Picks from ``state['opener_library']`` enabled templates (time buckets /
+    rotation). Does **not** merge ``config/dating_openers.json`` and does not
+    write file defaults into state. Returns ``""`` when no enabled saved
+    templates exist (callers skip messaging with ``no saved templates``).
 
-    ``require_keyable``: only return lines Honeyboard type_keys can produce
-    (letters, space, comma, apostrophe, ?). Skips unkeyable templates and
-    bank lines rather than failing mid-type.
+    ``allow_bank_fallback``: legacy test/path only — when True, may use
+    ``fallback_bank`` / ``message`` if the saved library is empty.
     """
     raw = (message or "").strip()
     bank = [str(x).strip() for x in (fallback_bank or []) if str(x).strip()]
@@ -445,7 +487,7 @@ def pick_runner_first_contact_text(
         user_data = None
         if isinstance(state, dict) and isinstance(state.get("opener_library"), dict):
             user_data = state.get("opener_library")
-        lib = merge_with_defaults(user_data)
+        lib = library_from_saved(user_data)
         if lib.active_templates():
             # Unique match key per send so we rotate within a run without
             # locking to one person forever when runners lack real match ids.
@@ -465,14 +507,26 @@ def pick_runner_first_contact_text(
                 accept_text=accept,
             )
             if isinstance(state, dict):
+                # Persist rotation only — never file defaults.
                 state["opener_library"] = lib.to_dict()
                 state["last_opener_template_id"] = pick.template_id
                 state["last_opener_bucket"] = pick.bucket
+                state.pop("no_saved_templates", None)
             if accept and not accept(pick.text):
                 raise ValueError("picked text not keyable")
             return pick.text
+        if isinstance(state, dict):
+            state["no_saved_templates"] = True
+            state["messaging_skip_reason"] = NO_SAVED_TEMPLATES_REASON
     except Exception:
-        pass
+        if isinstance(state, dict):
+            state["no_saved_templates"] = True
+            state["messaging_skip_reason"] = NO_SAVED_TEMPLATES_REASON
+        if not allow_bank_fallback:
+            return ""
+
+    if not allow_bank_fallback:
+        return ""
 
     # Legacy bank fallback (prefer keyable when required)
     if raw and (not accept or accept(raw)):
@@ -491,7 +545,7 @@ def pick_runner_first_contact_text(
 def sticky_first_contact_text(
     store: Dict[str, Any],
     *,
-    fallback_bank: Sequence[str],
+    fallback_bank: Sequence[str] = (),
     message: str = "",
     state: Optional[Dict[str, Any]] = None,
     package_name: str = "",
@@ -499,6 +553,7 @@ def sticky_first_contact_text(
     require_keyable: bool = False,
     now: Optional[datetime] = None,
     rng: Optional[random.Random] = None,
+    allow_bank_fallback: bool = False,
 ) -> str:
     """Pick once per person into ``store['text']`` and reuse until cleared.
 
@@ -506,6 +561,8 @@ def sticky_first_contact_text(
     the library's no-repeat rule then returned a different line each tick, so
     the landed/send check compared against the wrong text. Stick the chosen
     line on the per-person bulk blob until that send finishes.
+
+    Empty pick (no saved templates) is not written into ``store['text']``.
     """
     if not isinstance(store, dict):
         return pick_runner_first_contact_text(
@@ -517,6 +574,7 @@ def sticky_first_contact_text(
             require_keyable=require_keyable,
             now=now,
             rng=rng,
+            allow_bank_fallback=allow_bank_fallback,
         )
     existing = str(store.get("text") or "").strip()
     if existing:
@@ -543,8 +601,13 @@ def sticky_first_contact_text(
         require_keyable=require_keyable,
         now=now,
         rng=rng,
+        allow_bank_fallback=allow_bank_fallback,
     )
+    if not text:
+        return ""
     if require_keyable and not _honeyboard_keyable(text):
+        if not allow_bank_fallback:
+            return ""
         try:
             from honeyboard_keys import first_keyable_line
         except ImportError:
@@ -552,6 +615,8 @@ def sticky_first_contact_text(
         text = first_keyable_line(
             list(fallback_bank or ()) + [message or "", "hey how are you"]
         )
+        if not text:
+            return ""
     store["text"] = text
     if isinstance(state, dict):
         tid = state.get("last_opener_template_id")

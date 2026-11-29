@@ -3977,6 +3977,7 @@ async def _start_dating_apps_run(
     except Exception as e:
         logger.warning("like caps save/load failed: %s", e)
         like_caps = dict(getattr(body, "like_caps", None) or {})
+    uid = _dating_user_id(auth)
     job = build_job(
         device_id=did,
         queue=queue,
@@ -3986,10 +3987,9 @@ async def _start_dating_apps_run(
         counts=counts,
         modes=modes,
         like_caps=like_caps,
+        user_id=uid,
+        owner=uid,
     )
-    # Owner key so agent steps can write Today totals to the right stats blob.
-    job["user_id"] = _dating_user_id(auth)
-    job["owner"] = job["user_id"]
     # First-contact only — do not spend steps checking existing-chat replies.
     job["contact_scope"] = "new"
     try:

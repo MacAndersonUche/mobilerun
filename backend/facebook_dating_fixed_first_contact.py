@@ -66,7 +66,7 @@ def comment_text(
     *,
     store: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """Photo-comment from portal opener library (fallback: MESSAGE_BANK).
+    """Photo-comment from saved portal opener templates only.
 
     Custom quoted text in the instruction (not a known bank / library line)
     still wins. dating_run no longer bakes a default quote into the FB
@@ -75,6 +75,7 @@ def comment_text(
 
     When ``store`` (bulk_message_new) is given, stick the chosen line on
     ``store['text']`` for that person so every planner step reuses it.
+    Returns ``""`` when no enabled saved templates exist.
     """
     import re
 
@@ -94,8 +95,8 @@ def comment_text(
     if isinstance(store, dict):
         return sticky_first_contact_text(
             store,
-            fallback_bank=MESSAGE_BANK,
-            message=message or PHOTO_COMMENT_TEXT,
+            fallback_bank=(),
+            message=message or "",
             state=state if isinstance(state, dict) else None,
             package_name="com.facebook.katana",
         )
@@ -104,8 +105,8 @@ def comment_text(
     except ImportError:  # pragma: no cover
         from dating.openers import pick_runner_first_contact_text  # type: ignore
     return pick_runner_first_contact_text(
-        fallback_bank=MESSAGE_BANK,
-        message=message or PHOTO_COMMENT_TEXT,
+        fallback_bank=(),
+        message=message or "",
         state=state if isinstance(state, dict) else None,
         package_name="com.facebook.katana",
     )
@@ -739,6 +740,22 @@ def plan_facebook_dating_fixed_first_contact(
         )
 
     text = comment_text(instruction, message, state=st, store=bulk)
+    if not str(text or "").strip():
+        st["messaging_skip_reason"] = "no saved templates"
+        return _fp(
+            {
+                "action": "done",
+                "reason": (
+                    f"Facebook Dating skipped — no saved templates "
+                    f"({int(bulk.get('done') or 0)}) ({planner})"
+                ),
+                "planner": planner,
+                "llm_provider": None,
+                "dry_run": bool(dry_run),
+                "stopped_reason": "no_saved_templates",
+            },
+            "fb_dating_fc_no_saved_templates",
+        )
     name = _profile_name(ui_tree)
     if name:
         bulk["name"] = name

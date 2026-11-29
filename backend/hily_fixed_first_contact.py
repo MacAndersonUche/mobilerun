@@ -77,10 +77,11 @@ def allowed_message(
     profile_name: str = "",
     store: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """Portal opener library first; MESSAGE_BANK if library empty/unreachable.
+    """Saved portal opener templates only (no MESSAGE_BANK / file defaults).
 
     When ``store`` is given, stick the chosen line on ``store['text']`` for
     that person so every planner step reuses it (no mid-send re-pick).
+    Returns ``""`` when no enabled saved templates exist.
     """
     try:
         from mobilerun.dating.openers import sticky_first_contact_text
@@ -89,7 +90,7 @@ def allowed_message(
     if isinstance(store, dict):
         return sticky_first_contact_text(
             store,
-            fallback_bank=MESSAGE_BANK,
+            fallback_bank=(),
             message=text,
             state=state if isinstance(state, dict) else None,
             package_name="com.hily.app",
@@ -100,7 +101,7 @@ def allowed_message(
     except ImportError:  # pragma: no cover
         from dating.openers import pick_runner_first_contact_text  # type: ignore
     return pick_runner_first_contact_text(
-        fallback_bank=MESSAGE_BANK,
+        fallback_bank=(),
         message=text,
         state=state if isinstance(state, dict) else None,
         package_name="com.hily.app",
@@ -569,6 +570,22 @@ def plan_hily_fixed_first_contact(
         )
 
     text = allowed_message(message, state=st, store=bulk)
+    if not str(text or "").strip():
+        st["messaging_skip_reason"] = "no saved templates"
+        return _fp(
+            {
+                "action": "done",
+                "reason": (
+                    f"Hily first-contact skipped — no saved templates "
+                    f"({done}/{cap}) ({planner})"
+                ),
+                "planner": planner,
+                "llm_provider": None,
+                "dry_run": bool(dry_run),
+                "stopped_reason": "no_saved_templates",
+            },
+            "hily_fixed_fc_no_saved_templates",
+        )
 
     if _message_sent_sheet(ui_tree) or (
         hily_on_mbm(ui_tree) and "message sent" in _blob(ui_tree)

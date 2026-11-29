@@ -62,10 +62,11 @@ def allowed_message(
     profile_name: str = "",
     store: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """Portal opener library first; MESSAGE_BANK if library empty/unreachable.
+    """Saved portal opener templates only (no MESSAGE_BANK / file defaults).
 
     When ``store`` is given, stick the chosen line on ``store['text']`` for
     that person so every planner step reuses it (no mid-send re-pick).
+    Returns ``""`` when no enabled saved templates exist.
     """
     try:
         from mobilerun.dating.openers import sticky_first_contact_text
@@ -74,7 +75,7 @@ def allowed_message(
     if isinstance(store, dict):
         return sticky_first_contact_text(
             store,
-            fallback_bank=MESSAGE_BANK,
+            fallback_bank=(),
             message=text,
             state=state if isinstance(state, dict) else None,
             package_name="co.yellw.yellowapp",
@@ -85,7 +86,7 @@ def allowed_message(
     except ImportError:  # pragma: no cover
         from dating.openers import pick_runner_first_contact_text  # type: ignore
     return pick_runner_first_contact_text(
-        fallback_bank=MESSAGE_BANK,
+        fallback_bank=(),
         message=text,
         state=state if isinstance(state, dict) else None,
         package_name="co.yellw.yellowapp",
@@ -388,6 +389,22 @@ def plan_yubo_fixed_first_contact(
         return select_direct
 
     text = allowed_message(message, state=st, store=bulk)
+    if not str(text or "").strip():
+        st["messaging_skip_reason"] = "no saved templates"
+        return _fp(
+            {
+                "action": "done",
+                "reason": (
+                    f"Yubo first-contact skipped — no saved templates "
+                    f"({int(bulk.get('done') or 0)}/{cap}) ({planner})"
+                ),
+                "planner": planner,
+                "llm_provider": None,
+                "dry_run": bool(dry_run),
+                "stopped_reason": "no_saved_templates",
+            },
+            "yubo_fixed_fc_no_saved_templates",
+        )
     on_direct = "direct" in _blob(ui_tree) and "blast" in _blob(ui_tree)
     on_hello = _on_say_hello(ui_tree) or (
         _composer(ui_tree) is not None and "say hello" in _blob(ui_tree)

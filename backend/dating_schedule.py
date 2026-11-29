@@ -1053,6 +1053,7 @@ def queue_workflow_job(
         res["result"] = "skipped: no runnable apps"
         res["skipped"] = True
         return res
+    owner = str(s.get("owner") or "").strip() or None
     job = build_job(
         device_id=did,
         queue=queue,
@@ -1061,6 +1062,8 @@ def queue_workflow_job(
         counts=counts,
         modes=build_modes(s),
         like_caps=build_like_caps(s),
+        user_id=owner,
+        owner=owner,
     )
     # Session id = dating run_id (first job_id) so child jobs stay linked and
     # Dating live activity can still resolve the active app via latest_in_run.

@@ -286,7 +286,20 @@ def plan_fixed_like_run(
         "phase", "message" if mode in ("message", "message_likes") and msgs else "likes"
     )
     likes = int(fr["likes"])
-    text = _bank_text(message)
+    opener_store = fr.setdefault("opener", {})
+    text = _bank_text(message or "", st, store=opener_store)
+    if mode in ("message", "message_likes") and msgs and not str(text or "").strip():
+        st["messaging_skip_reason"] = "no saved templates"
+        fr["msg_end"] = f"sent 0/{msgs} — no saved templates"
+        if max_likes and likes < max_likes:
+            fr["phase"] = phase = "likes"
+        else:
+            return _act(
+                "done",
+                "fixed_like_no_saved_templates",
+                f"{NAME} messaging skipped — no saved templates",
+                stopped_reason="no_saved_templates",
+            )
     pk = _pkg(ui_tree)
     kw = dict(
         pkg=PKG,
