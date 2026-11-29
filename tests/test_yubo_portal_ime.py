@@ -1,12 +1,13 @@
-"""Yubo-only Portal IME switch; other apps keep a11y / user keyboard.
+"""Yubo-only Portal IME: once at job start, hold whole run, restore at end.
 
 Mac confirmed: Facebook Dating breaks with Mobilerun Keyboard active;
-Yubo Direct needs it (HoneyBoard → 'focus a text field'). Switch to Portal
-IME only for Yubo input_text, restore HoneyBoard right after Yubo type/send
-and at job end. Non-Yubo types restore first if Portal IME was left on.
+Yubo Direct needs it. Match the 00:41 good run (task_dab6f415): ensure
+Portal once at Yubo job start (picker fallback only there), keep it on for
+every card's type+verify+send, restore Samsung HoneyBoard only when the
+Yubo job ends/fails. No restore_ime between messages or between type/send.
 
-When ensure_ime returns needs_user (no WRITE_SECURE_SETTINGS), fall back to
-show_ime_picker → tap MacAuto Keyboard; restore uses picker → Samsung.
+#144 restored after every type and broke Mac's phone (partial text, retypes,
+missed sends).
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from backend.cloud_agent import (
     _action_is_yubo,
     _ensure_yubo_portal_ime,
     _instruction_is_yubo,
+    _maybe_restore_ime,
     _restore_user_ime,
 )
 
@@ -49,7 +51,7 @@ def test_ensure_yubo_portal_ime_ok_when_selected():
 
 
 def test_ensure_yubo_portal_ime_picker_fallback(monkeypatch):
-    """needs_user → show_ime_picker → tap MacAuto Keyboard."""
+    """needs_user → show_ime_picker → tap MacAuto Keyboard (start-of-run only)."""
     import backend.cloud_agent as ca
 
     calls: list = []
@@ -66,7 +68,6 @@ def test_ensure_yubo_portal_ime_picker_fallback(monkeypatch):
         if command == "show_ime_picker":
             return {"ok": True, "shown": True}
         if command == "get_device_info":
-            # After picker tap, Portal IME is selected.
             if "tap" in calls:
                 return {"ok": True, "ime_selected": True}
             return {"ok": True, "ime_selected": False}
@@ -133,7 +134,8 @@ def test_ensure_yubo_portal_ime_raises_when_picker_fails(monkeypatch):
     assert "show_ime_picker" in calls
 
 
-def test_executor_yubo_ensures_then_restores(monkeypatch):
+def test_executor_yubo_type_no_ensure_no_restore(monkeypatch):
+    """Per-type path must not touch IME — start-of-run already selected Portal."""
     import backend.cloud_agent as ca
     import backend.device_rpc as rpc
     import backend.message_text_guard as guard
@@ -146,8 +148,6 @@ def test_executor_yubo_ensures_then_restores(monkeypatch):
             return {"ok": True, "selected": True}
         if command == "restore_ime":
             return {"ok": True, "restored": True}
-        if command == "get_device_info":
-            return {"ok": True, "ime_selected": False}
         return {"ok": True, "via": "ime", "acked": True}
 
     monkeypatch.setattr(rpc, "call_device", fake_call_device)
@@ -165,95 +165,71 @@ def test_executor_yubo_ensures_then_restores(monkeypatch):
         },
     )
     assert "Typed" in out
-    assert "ensure_ime" in calls
     assert "input_text" in calls
-    assert "restore_ime" in calls
-    assert calls.index("ensure_ime") < calls.index("input_text")
-    assert calls.index("input_text") < calls.index("restore_ime")
-    # Happy path: no picker when ensure_ime already selected.
+    assert "ensure_ime" not in calls
+    assert "restore_ime" not in calls
     assert "show_ime_picker" not in calls
 
 
-def test_executor_yubo_picker_fallback_then_type(monkeypatch):
-    """needs_user path: picker → type → restore (picker if still Portal)."""
+def test_executor_yubo_send_no_restore(monkeypatch):
+    """Send must not restore — Portal stays on for the next card."""
     import backend.cloud_agent as ca
     import backend.device_rpc as rpc
-    import backend.message_text_guard as guard
 
     calls: list = []
-    portal_on = False
 
     def fake_call_device(device_id, command, params=None, timeout_s=25.0, **kw):
-        nonlocal portal_on
         calls.append(command)
-        if command == "ensure_ime":
-            return {
-                "ok": False,
-                "selected": False,
-                "needs_user": True,
-                "previous": "com.samsung.android.honeyboard/.service.HoneyBoardService",
-            }
-        if command == "show_ime_picker":
-            return {"ok": True, "shown": True}
-        if command == "tap":
-            # First tap selects Portal; second (restore) selects Samsung.
-            portal_on = not portal_on
-            return {"ok": True}
-        if command == "get_device_info":
-            return {"ok": True, "ime_selected": portal_on}
+        if command in ("ui_tree", "get_ui_tree"):
+            return {"ok": True, "tree": "", "package": "co.yellw.yellowapp"}
         if command == "restore_ime":
-            # Secure settings missing — leave Portal selected so picker runs.
-            return {"ok": False, "restored": False}
-        if command == "input_text":
-            return {"ok": True, "via": "ime", "acked": True}
+            return {"ok": True, "restored": True}
         return {"ok": True}
 
     monkeypatch.setattr(rpc, "call_device", fake_call_device)
     monkeypatch.setattr(
-        guard, "enforce_message_text", lambda action, instr, **kw: action
+        ca,
+        "_fetch_ui_tree_retry",
+        lambda *a, **k: {"tree": "", "package": "co.yellw.yellowapp"},
+    )
+    monkeypatch.setattr(
+        "backend.tap_firewall.guard_tap_action",
+        lambda action, tree, **kw: action,
     )
 
-    def fake_tree(*a, **k):
-        if portal_on:
-            # Restore picker: Samsung visible
-            return {
-                "tree": (
-                    '<node text="MacAuto Keyboard" bounds="[0,100][400,200]"/>'
-                    '<node text="Samsung Keyboard" bounds="[100,400][500,500]"/>'
-                ),
-                "package": "android",
-                "empty": False,
-            }
-        return {
-            "tree": (
-                '<node text="Samsung Keyboard" bounds="[0,100][400,200]"/>'
-                '<node text="MacAuto Keyboard" bounds="[100,400][500,500]"/>'
-            ),
-            "package": "android",
-            "empty": False,
-        }
-
-    monkeypatch.setattr(ca, "_fetch_ui_tree_retry", fake_tree)
     out = ca.execute_action(
         "test-device",
         {
-            "action": "type",
-            "text": "hi miss",
-            "clear": True,
+            "action": "tap",
+            "x": 990,
+            "y": 2200,
             "planner": "yubo_card_fixed_first_contact_no_llm_handoff",
-            "fastpath_step": "yubo_card_type",
+            "fastpath_step": "yubo_card_send",
         },
     )
-    assert "Typed" in out
-    assert "ensure_ime" in calls
-    assert "show_ime_picker" in calls
-    assert "tap" in calls
-    assert "input_text" in calls
+    assert "tap" in out.lower() or "Tapped" in out
+    assert "restore_ime" not in calls
+
+
+def test_maybe_restore_ime_once_at_job_end():
+    calls: list = []
+
+    def call_device(device_id, command, params=None, timeout_s=10, **kw):
+        calls.append(command)
+        if command == "restore_ime":
+            return {"ok": True, "restored": True}
+        if command == "get_device_info":
+            return {"ok": True, "ime_selected": False}
+        return {"ok": True}
+
+    job = {"state": {"ime_ensured": True, "yubo_ime_active": True}}
+    _maybe_restore_ime(job, "dev1", call_device)
     assert "restore_ime" in calls
-    # Picker used for ensure; restore also uses picker when Portal still on.
-    assert calls.count("show_ime_picker") >= 1
-    assert calls.index("ensure_ime") < calls.index("show_ime_picker")
-    assert calls.index("show_ime_picker") < calls.index("input_text")
+    assert job["state"].get("ime_restored") is True
+    # Second call is a no-op
+    n = len(calls)
+    _maybe_restore_ime(job, "dev1", call_device)
+    assert len(calls) == n
 
 
 def test_executor_facebook_restores_never_ensures(monkeypatch):
@@ -358,96 +334,6 @@ def test_executor_facebook_picker_restore_when_portal_stuck(monkeypatch):
     assert calls.index("show_ime_picker") < calls.index("input_text")
 
 
-def test_executor_yubo_type_fails_clearly_without_ime(monkeypatch):
-    import backend.cloud_agent as ca
-    import backend.device_rpc as rpc
-    import backend.message_text_guard as guard
-
-    calls: list = []
-
-    def fake_call_device(device_id, command, params=None, timeout_s=25.0, **kw):
-        calls.append(command)
-        if command == "ensure_ime":
-            return {
-                "ok": False,
-                "selected": False,
-                "needs_user": True,
-                "previous": "com.samsung.android.honeyboard/.service.HoneyBoardService",
-            }
-        if command == "show_ime_picker":
-            return {"ok": False, "shown": False}
-        if command == "restore_ime":
-            return {"ok": True, "restored": True}
-        if command == "get_device_info":
-            return {"ok": True, "ime_selected": False}
-        return {"ok": True}
-
-    monkeypatch.setattr(rpc, "call_device", fake_call_device)
-    monkeypatch.setattr(
-        guard, "enforce_message_text", lambda action, instr, **kw: action
-    )
-    monkeypatch.setattr(
-        ca,
-        "_fetch_ui_tree_retry",
-        lambda *a, **k: {"tree": "", "package": "", "empty": True},
-    )
-    with pytest.raises(RuntimeError, match="IME picker tap failed"):
-        ca.execute_action(
-            "test-device",
-            {
-                "action": "type",
-                "text": "hi miss",
-                "clear": True,
-                "planner": "yubo_card_fixed_first_contact_no_llm_handoff",
-                "fastpath_step": "yubo_card_type",
-            },
-        )
-    # finally still restores after a failed Yubo ensure/type attempt
-    assert "restore_ime" in calls
-
-
-def test_executor_yubo_send_restores_ime(monkeypatch):
-    import backend.cloud_agent as ca
-    import backend.device_rpc as rpc
-
-    calls: list = []
-
-    def fake_call_device(device_id, command, params=None, timeout_s=25.0, **kw):
-        calls.append(command)
-        if command in ("ui_tree", "get_ui_tree"):
-            return {"ok": True, "tree": "", "package": "co.yellw.yellowapp"}
-        if command == "restore_ime":
-            return {"ok": True, "restored": True}
-        if command == "get_device_info":
-            return {"ok": True, "ime_selected": False}
-        return {"ok": True}
-
-    monkeypatch.setattr(rpc, "call_device", fake_call_device)
-    monkeypatch.setattr(
-        ca,
-        "_fetch_ui_tree_retry",
-        lambda *a, **k: {"tree": "", "package": "co.yellw.yellowapp"},
-    )
-    # Bypass tap firewall
-    monkeypatch.setattr(
-        "backend.tap_firewall.guard_tap_action",
-        lambda action, tree, **kw: action,
-    )
-
-    out = ca.execute_action(
-        "test-device",
-        {
-            "action": "tap",
-            "x": 990,
-            "y": 2200,
-            "planner": "yubo_card_fixed_first_contact_no_llm_handoff",
-            "fastpath_step": "yubo_card_send",
-        },
-    )
-    assert "tap" in out.lower() or "Tapped" in out
-    assert "restore_ime" in calls
-
-
 def test_restore_user_ime_best_effort():
     seen: list = []
 
@@ -458,7 +344,6 @@ def test_restore_user_ime_best_effort():
     action: dict = {}
     _restore_user_ime("dev1", call_device, action)  # must not raise
     assert seen[0] == "restore_ime"
-    # get_device_info probe also fails → treated as not Portal → stop
     assert "show_ime_picker" not in seen
 
 
