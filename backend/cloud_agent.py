@@ -3867,6 +3867,92 @@ def _action_is_yubo(action: Optional[Dict[str, Any]]) -> bool:
     return "yellw" in pkg or pkg == "co.yellw.yellowapp"
 
 
+def _yubo_finish_partial_type(
+    device_id: str,
+    call_device,
+    action: Dict[str, Any],
+    want: str,
+    *,
+    max_rounds: int = 3,
+) -> None:
+    """After Portal IME humanize, ensure the Direct box holds the full line.
+
+    Long openers (~60+ chars) often leave only a prefix in the EditText while
+    ``text_landed`` (first 12 chars) still passes — see task_5b248fbf5f72ac06
+    treating-you skips and task_dc03465154a25acf e12. Continue the missing
+    suffix with humanize=True (never one-shot paste); if the box is empty or
+    unrelated, clear+humanize the full line once more.
+    """
+    want = str(want or "")
+    if not want.strip():
+        return
+    try:
+        from yubo_fixed_first_contact import composer_text
+    except ImportError:  # pragma: no cover
+        from backend.yubo_fixed_first_contact import composer_text  # type: ignore
+
+    rounds: List[Dict[str, Any]] = []
+    for i in range(max(1, int(max_rounds))):
+        time.sleep(0.35 if i == 0 else 0.45)
+        try:
+            info = _fetch_ui_tree_retry(
+                device_id,
+                call_device,
+                attempts=2,
+                preferred_package="co.yellw.yellowapp",
+            )
+        except Exception as e:
+            rounds.append({"i": i, "err": str(e)[:120]})
+            break
+        tree = str(info.get("tree") or "")
+        box = composer_text(tree)
+        if box.lower() == want.lower():
+            action["_yubo_type_complete"] = True
+            action["_yubo_composer"] = box
+            action["_yubo_type_finish_rounds"] = rounds
+            return
+        if box and want.lower().startswith(box.lower()) and 4 <= len(box) < len(want):
+            rem = want[len(box) :]
+            rounds.append({"i": i, "mode": "suffix", "had": len(box), "rem": len(rem)})
+            try:
+                call_device(
+                    device_id,
+                    "input_text",
+                    {"text": rem, "clear": False, "humanize": True},
+                    timeout_s=45,
+                )
+            except Exception as e:
+                rounds.append({"i": i, "mode": "suffix_err", "err": str(e)[:120]})
+                break
+            continue
+        # Empty / wrong / too-short prefix — clear and humanize the full line.
+        rounds.append({"i": i, "mode": "retry_full", "had": box[:48] if box else ""})
+        try:
+            call_device(
+                device_id,
+                "input_text",
+                {"text": want, "clear": True, "humanize": True},
+                timeout_s=45,
+            )
+        except Exception as e:
+            rounds.append({"i": i, "mode": "retry_err", "err": str(e)[:120]})
+            break
+    # Final peek
+    try:
+        info = _fetch_ui_tree_retry(
+            device_id,
+            call_device,
+            attempts=1,
+            preferred_package="co.yellw.yellowapp",
+        )
+        box = composer_text(str(info.get("tree") or ""))
+    except Exception:
+        box = ""
+    action["_yubo_type_complete"] = box.lower() == want.lower()
+    action["_yubo_composer"] = box
+    action["_yubo_type_finish_rounds"] = rounds
+
+
 def _instruction_is_yubo(instruction: str) -> bool:
     low = (instruction or "").lower()
     return "yubo" in low or "yellw" in low
@@ -4926,6 +5012,15 @@ def execute_action(device_id: str, action: Dict[str, Any]) -> str:
             if isinstance(raw.get("focus"), dict):
                 action["_focus"] = raw["focus"]
             action["_via"] = raw.get("via")
+        # Yubo: Portal IME humanize can ACK while only a prefix landed for
+        # long openers. Finish the line with humanize suffix/retry — never
+        # humanize=False one-shot paste (#146/#147 empty-box regression).
+        if yubo and str(text or "").strip():
+            try:
+                _yubo_finish_partial_type(device_id, call_device, action, text)
+            except Exception as finish_err:
+                logger.info("yubo type finish skipped: %s", finish_err)
+                action["_yubo_type_finish_err"] = str(finish_err)[:160]
         preview = text[:48]
         return f'Typed "{preview}"' if preview else "Typed text"
     if kind in ("ime_send", "ime_action"):
