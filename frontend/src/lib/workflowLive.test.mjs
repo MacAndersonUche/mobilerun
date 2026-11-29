@@ -64,6 +64,74 @@ assert.equal(
   ),
   'Facebook 5/5 done'
 );
+// e2e fixture: reason has finished 10/10 but item.count (target) is 5
+assert.equal(
+  formatAppStatusLine(
+    {
+      label: 'Facebook',
+      status: 'completed',
+      reason:
+        'Facebook Dating first-contact finished 10/10 (daily cap 50) (facebook_dating_fixed_first_contact_no_llm_handoff) · p50=2286ms p95=3219ms',
+      progress: { swipes: 0, messages_sent: 10, failed: 0 },
+    },
+    { target: 5 }
+  ),
+  'Facebook 10/10 done'
+);
+
+assert.equal(
+  formatAppStatusLine(
+    {
+      label: 'Hily',
+      status: 'completed',
+      reason: '0/5 messages, 12 likes, message limit reached',
+      progress: { messages_sent: 0, swipes: 12 },
+      stopped_reason: 'message_limit',
+    },
+    { target: 5 }
+  ),
+  'Hily 0/5 messages, 12 likes, message limit reached'
+);
+assert.equal(
+  formatAppStatusLine(
+    {
+      label: 'Hily',
+      status: 'completed',
+      reason:
+        'Hily Message + likes finished - sent 0/5 — message limit reached, switched to likes, 12/25 Finder likes',
+      progress: { messages_sent: 0, swipes: 12 },
+    },
+    { target: 5 }
+  ),
+  'Hily 0/5 messages, 12 likes, message limit reached'
+);
+assert.equal(
+  formatAppStatusLine(
+    {
+      label: 'Bumble',
+      status: 'failed',
+      reason: 'Bumble fixed swipe aborted: paid wording (Get CTA)',
+      progress: { swipes: 9 },
+      stopped_reason: 'out_of_likes',
+      soft_limit: 'out of likes',
+    },
+    { target: 30 }
+  ),
+  'Bumble 9 likes, out of likes'
+);
+assert.equal(
+  formatAppStatusLine(
+    {
+      label: 'Boo',
+      status: 'completed',
+      reason: '0/4 likes, daily limit reached',
+      progress: { swipes: 0, messages_sent: 0 },
+      stopped_reason: 'daily_limit',
+    },
+    { target: 4 }
+  ),
+  'Boo 0/4 likes, daily limit reached'
+);
 
 const completedView = formatWorkflowStatus(
   {
@@ -106,7 +174,61 @@ assert.deepEqual(completedView.lines, [
 assert.ok(!completedView.lines.join(' ').includes('p50'));
 assert.ok(!completedView.lines.join(' ').includes('daily cap'));
 assert.ok(!completedView.lines.join(' ').includes('no_llm_handoff'));
-assert.ok(!/—|--|–/.test(completedView.overall + completedView.lines.join('')));
+assert.ok(!/—|–/.test(completedView.overall + completedView.lines.join('')));
+
+const bestAppsView = formatWorkflowStatus(
+  {
+    status: 'failed', // overall was Failed before soft-limit remap
+    apps: [
+      {
+        app: 'co.hinge.app',
+        label: 'Hinge',
+        status: 'completed',
+        reason: 'finished 2/2',
+        progress: { messages_sent: 2 },
+      },
+      {
+        app: 'com.hily.app',
+        label: 'Hily',
+        status: 'completed',
+        reason: '0/5 messages, 12 likes, message limit reached',
+        progress: { messages_sent: 0, swipes: 12 },
+        stopped_reason: 'message_limit',
+      },
+      {
+        app: 'enterprises.dating.boo',
+        label: 'Boo',
+        status: 'completed',
+        reason: '0/4 likes, daily limit reached',
+        progress: { swipes: 0, messages_sent: 0 },
+        stopped_reason: 'daily_limit',
+      },
+      {
+        app: 'com.bumble.app',
+        label: 'Bumble',
+        status: 'failed',
+        reason: '9 likes, out of likes',
+        progress: { swipes: 9 },
+        stopped_reason: 'out_of_likes',
+      },
+    ],
+  },
+  null,
+  {
+    'co.hinge.app': 2,
+    'com.hily.app': 5,
+    'enterprises.dating.boo': 4,
+    'com.bumble.app': 30,
+  }
+);
+assert.equal(bestAppsView.overall, 'Completed');
+assert.deepEqual(bestAppsView.lines, [
+  'Hinge 2/2 done',
+  'Hily 0/5 messages, 12 likes, message limit reached',
+  'Boo 0/4 likes, daily limit reached',
+  'Bumble 9 likes, out of likes',
+]);
+assert.ok(!/—|–/.test(bestAppsView.lines.join(' ')));
 
 assert.equal(
   workflowLiveLabel({

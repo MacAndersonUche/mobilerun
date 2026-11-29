@@ -11,6 +11,7 @@ from backend.bumble_fixed_swipe import (
     badoo_matches_sheet,
     bumble_fixed_swipe_enabled,
     dump_failed,
+    is_bumble_out_of_likes,
     plan_bumble_fixed_swipe,
     plan_fixed_swipe,
     scale_like_swipe,
@@ -328,6 +329,31 @@ def test_dump_failed_live_just_swipes():
         300,
     )
     assert "dump failed" in act["reason"]
+
+
+def test_bumble_out_of_likes_ends_done_never_get_more():
+    tree = (FIXTURES / "bumble_out_of_likes.xml").read_text()
+    assert is_bumble_out_of_likes(tree)
+    st = {"bulk_swipe": {"done": 9, "target": 30}}
+    act = plan_bumble_fixed_swipe(
+        "like 30 profiles on Bumble (fixed)",
+        tree,
+        [],
+        state=st,
+        package="com.bumble.app",
+        dry_run=False,
+    )
+    assert act["action"] == "done"
+    assert act.get("stopped_reason") == "out_of_likes"
+    assert act["fastpath_step"] == "bumble_fixed_out_of_likes"
+    assert "out of likes" in (act.get("reason") or "").lower()
+    assert "9 likes" in (act.get("reason") or "")
+    assert (
+        "get more" not in (act.get("reason") or "").lower()
+        or "never" in (act.get("reason") or "").lower()
+    )
+    # Must not tap the Get more likes now CTA
+    assert act.get("x") is None
 
 
 def test_bumble_compliment_picker_backs_out_never_swipes():

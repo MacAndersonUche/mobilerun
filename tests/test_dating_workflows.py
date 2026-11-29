@@ -430,6 +430,147 @@ def test_live_session_final_per_app_results():
     assert "offline" in by_app["com.badoo.mobile"]["reason"]
 
 
+def test_best_apps_session_soft_limits_read_time_no_rerun():
+    """Existing Best Apps session: derive done+counts from stored results.
+
+    Mirrors owner card after limits: Hily message limit then likes, Boo daily
+    limit, Bumble Get CTA fail → overall Completed (not Failed).
+    """
+    s = _sch(
+        name="Best Apps",
+        run_mode="manual",
+        items=[
+            {"app": "co.hinge.app", "runs": 1, "count": 2},
+            {
+                "app": "com.hily.app",
+                "runs": 1,
+                "count": 5,
+                "mode": "message_likes",
+                "likes": 30,
+            },
+            {
+                "app": "enterprises.dating.boo",
+                "runs": 1,
+                "count": 4,
+                "mode": "message_likes",
+                "likes": 4,
+            },
+            {"app": "com.bumble.app", "runs": 1, "count": 30},
+        ],
+    )
+    sid = "wfs_best_apps_past"
+    s["last_session_id"] = sid
+    jobs = [
+        {
+            "job_id": "task_hinge",
+            "status": "completed",
+            "dating_app": "co.hinge.app",
+            "workflow_id": s["id"],
+            "workflow_session_id": sid,
+            "run_id": sid,
+            "result": "Hinge first-contact finished 2/2 (hinge_fixed)",
+            "state": {"hinge_fixed": {"sent": 2}},
+        },
+        {
+            "job_id": "task_hily",
+            "status": "completed",
+            "dating_app": "com.hily.app",
+            "workflow_id": s["id"],
+            "workflow_session_id": sid,
+            "run_id": sid,
+            # First N/M is messages 0/5 — old UI wrongly showed Hily 0/5 done
+            "result": (
+                "Hily Message + likes finished - sent 0/5 — message limit "
+                "reached, switched to likes, 12/25 Finder likes "
+                "(hily_fixed_run_no_llm_handoff) · p50=900ms p95=1100ms"
+            ),
+            "state": {
+                "hily_run": {
+                    "sent": 0,
+                    "likes": 12,
+                    "msg_end": ("sent 0/5 — message limit reached, switched to likes"),
+                    "phase": "finished",
+                    "messages_complete": True,
+                }
+            },
+        },
+        {
+            "job_id": "task_boo",
+            "status": "completed",
+            "dating_app": "enterprises.dating.boo",
+            "workflow_id": s["id"],
+            "workflow_session_id": sid,
+            "run_id": sid,
+            "result": "Boo Message + likes: 0/4 likes, sent 0/4 — daily limit reached",
+            "state": {
+                "boo_run": {
+                    "likes": 0,
+                    "msg_sent": 0,
+                    "_daily_limit": True,
+                }
+            },
+        },
+        {
+            "job_id": "task_bumble",
+            "status": "failed",
+            "dating_app": "com.bumble.app",
+            "workflow_id": s["id"],
+            "workflow_session_id": sid,
+            "run_id": sid,
+            # Past runs failed on Get CTA; like count lives on bulk_swipe
+            "error": (
+                "Bumble fixed swipe aborted: paid wording (Get CTA) — no tap "
+                "(bumble_fixed)"
+            ),
+            "state": {
+                "bulk_swipe": {"done": 9, "target": 30},
+                "live_likes_done": 9,
+            },
+        },
+    ]
+    live = ds.live_session(s, jobs)
+    assert live["status"] == "completed", live
+    by_app = {a["app"]: a for a in live["apps"]}
+
+    hily = by_app["com.hily.app"]
+    assert hily["status"] == "completed"
+    assert hily["progress"]["messages_sent"] == 0
+    assert hily["progress"]["swipes"] == 12
+    assert "message limit" in (hily["reason"] or "").lower()
+    assert "12 likes" in (hily["reason"] or "")
+    assert hily["stopped_reason"] == "message_limit"
+
+    boo = by_app["enterprises.dating.boo"]
+    assert boo["status"] == "completed"
+    assert "daily limit" in (boo["reason"] or "").lower()
+    assert boo["stopped_reason"] == "daily_limit"
+
+    bumble = by_app["com.bumble.app"]
+    assert bumble["status"] == "completed"
+    assert bumble["progress"]["swipes"] == 9
+    assert "out of likes" in (bumble["reason"] or "").lower()
+    assert bumble["stopped_reason"] == "out_of_likes"
+    assert "9 likes" in (bumble["reason"] or "")
+
+
+def test_normalize_job_outcome_hily_from_result_text_alone():
+    """When nest state is thin, still parse switched-to-likes result text."""
+    job = {
+        "status": "completed",
+        "dating_app": "com.hily.app",
+        "result": (
+            "Hily Message + likes finished - sent 0/5 — message limit "
+            "reached, switched to likes, 12/25 Finder likes"
+        ),
+        "state": {},
+    }
+    out = ds.normalize_job_outcome(job)
+    assert out["status"] == "completed"
+    assert out["progress"]["messages_sent"] == 0
+    assert out["progress"]["swipes"] == 12
+    assert out["soft_limit"] == "message limit reached"
+
+
 def test_next_job_after_keeps_workflow_session():
     from backend.dating_run import next_job_after
 

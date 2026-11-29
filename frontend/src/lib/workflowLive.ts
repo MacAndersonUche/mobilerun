@@ -12,6 +12,9 @@ export type WorkflowLiveApp = {
   status?: string;
   reason?: string;
   progress?: WorkflowLiveProgress;
+  stopped_reason?: string;
+  soft_limit?: string;
+  missing?: string[];
   job_id?: string | null;
 };
 
@@ -36,6 +39,14 @@ export type WorkflowStatusView = {
 
 const CACHE_KEY = 'mobilerun_workflows_cache_v1';
 
+const SOFT_LIMIT_LABELS: Record<string, string> = {
+  message_limit: 'message limit reached',
+  daily_limit: 'daily limit reached',
+  out_of_likes: 'out of likes',
+  allowance_exhausted: 'allowance exhausted',
+  swipes_exhausted: 'out of likes',
+};
+
 /** Strip latency, daily-cap, and internal planner/runner ids from job text. */
 export function stripJobResultNoise(raw?: string | null): string {
   if (!raw) return '';
@@ -50,6 +61,8 @@ export function stripJobResultNoise(raw?: string | null): string {
   s = s.replace(/\s*\(\s*daily\s+cap\s+\d+\s*\)/gi, '');
   // Internal snake_case runner / planner ids in brackets
   s = s.replace(/\s*\([a-z][a-z0-9]*(?:_[a-z0-9]+)+\)/gi, '');
+  // Em/en dashes → commas (card copy must stay dash-free)
+  s = s.replace(/[—–]/g, ',').replace(/\s-\s/g, ', ');
   // Collapse leftover separators and whitespace
   s = s.replace(/\s*[·•]\s*/g, ' ');
   s = s.replace(/\s{2,}/g, ' ').trim();
@@ -70,42 +83,166 @@ export function extractCountRatio(raw?: string | null): string | null {
   return `${m[1]}/${m[2]}`;
 }
 
+/** Soft limit note from reason / stopped_reason (read-time friendly). */
+export function extractSoftLimitNote(
+  reason?: string | null,
+  stopped?: string | null
+): string | null {
+  const key = String(stopped || '').toLowerCase().trim();
+  if (key && SOFT_LIMIT_LABELS[key]) return SOFT_LIMIT_LABELS[key];
+  const s = stripJobResultNoise(reason).toLowerCase();
+  if (!s) return null;
+  if (s.includes('message limit') || s.includes('switched to likes')) {
+    return 'message limit reached';
+  }
+  if (s.includes('daily limit')) return 'daily limit reached';
+  if (
+    s.includes('out of likes') ||
+    s.includes('like limits encourage') ||
+    s.includes('get more likes')
+  ) {
+    return 'out of likes';
+  }
+  if (s.includes('allowance exhausted')) return 'allowance exhausted';
+  return null;
+}
+
 function progressCount(p?: WorkflowLiveProgress | null): number {
   if (!p) return 0;
-  return Math.max(0, Number(p.messages_sent || 0) || 0) ||
-    Math.max(0, Number(p.swipes || 0) || 0);
+  return (
+    Math.max(0, Number(p.messages_sent || 0) || 0) ||
+    Math.max(0, Number(p.swipes || 0) || 0)
+  );
+}
+
+function parseMsgRatio(reason: string): string | null {
+  const m = reason.match(/\b(\d+)\s*\/\s*(\d+)\s+messages?\b/i);
+  if (m) return `${m[1]}/${m[2]}`;
+  const sent = reason.match(/\bsent\s+(\d+)\s*\/\s*(\d+)\b/i);
+  if (sent) return `${sent[1]}/${sent[2]}`;
+  return null;
+}
+
+function parseLikeCount(
+  reason: string,
+  progress?: WorkflowLiveProgress | null
+): number | null {
+  if (progress && progress.swipes != null && Number(progress.swipes) >= 0) {
+    // Prefer structured progress when present (including 0 after a limit).
+    if (
+      Number(progress.swipes) > 0 ||
+      /likes|daily limit|out of likes|message limit/i.test(reason)
+    ) {
+      return Number(progress.swipes);
+    }
+  }
+  const finder = reason.match(/\b(\d+)\s*\/\s*\d+\s+finder\s+likes\b/i);
+  if (finder) return Number(finder[1]);
+  const slash = reason.match(/\b(\d+)\s*\/\s*\d+\s+likes\b/i);
+  if (slash) return Number(slash[1]);
+  const likes = reason.match(/\b(\d+)\s+likes\b/i);
+  if (likes) return Number(likes[1]);
+  return null;
+}
+
+function parseLikeRatio(reason: string): string | null {
+  const m =
+    reason.match(/\b(\d+)\s*\/\s*(\d+)\s+finder\s+likes\b/i) ||
+    reason.match(/\b(\d+)\s*\/\s*(\d+)\s+likes\b/i);
+  return m ? `${m[1]}/${m[2]}` : null;
 }
 
 /**
  * One short per-app line for workflow cards.
- * Examples: "Facebook 10/10 done", "Yubo running 4/10", "Badoo failed".
+ * Soft limits show as done with counts + reason, e.g.
+ * "Hily 0/5 messages, 12 likes, message limit reached".
  */
 export function formatAppStatusLine(
   app: WorkflowLiveApp,
-  opts?: { target?: number | null }
+  opts?: { target?: number | null; likesTarget?: number | null }
 ): string {
   const label = (app.label || app.app || 'app').trim() || 'app';
-  const st = String(app.status || '').toLowerCase();
+  let st = String(app.status || '').toLowerCase();
   const reason = stripJobResultNoise(app.reason);
-  let ratio = extractCountRatio(reason);
-  const done = progressCount(app.progress);
-  const target = opts?.target != null && opts.target > 0 ? opts.target : null;
-  if (!ratio && target != null && (done > 0 || st === 'running' || st === 'completed')) {
-    ratio = `${done || (st === 'completed' ? target : 0)}/${target}`;
-  } else if (!ratio && st === 'completed') {
-    const alone = reason.match(/\b(?:sent|swiped|finished|done)\s+(\d+)\b/i);
-    if (alone) ratio = target ? `${alone[1]}/${target}` : null;
+  const soft =
+    extractSoftLimitNote(reason, app.stopped_reason) ||
+    extractSoftLimitNote(app.soft_limit || '', '') ||
+    null;
+  // Soft-limit ends are done, even if a past job was stored as failed.
+  if (soft && (st === 'failed' || st === 'stopped' || st === 'completed')) {
+    st = 'completed';
   }
+
+  let msgs = Math.max(0, Number(app.progress?.messages_sent || 0) || 0);
+  const sentBits = reason.match(/\bsent\s+(\d+)(?:\s*\/\s*(\d+))?/i);
+  if (sentBits) msgs = Math.max(msgs, Number(sentBits[1]));
+  const likes = parseLikeCount(reason, app.progress);
+  const likeRatio = parseLikeRatio(reason);
+  const wantsMessages =
+    msgs > 0 ||
+    soft === 'message limit reached' ||
+    soft === 'allowance exhausted' ||
+    /\bmessages?\b/i.test(reason) ||
+    Boolean(sentBits);
+  // Prefer message/finished ratios from the job reason over inventing
+  // msgs/scheduleTarget (item.count can be a daily cap, not the run total).
+  // Do not treat a likes-only "0/4 likes" ratio as messages.
+  const finishedMsgRatio =
+    /\b(?:finished|sent|done|completed)\s+\d+\s*\/\s*\d+/i.test(reason) ||
+    /\bmessages?\b/i.test(reason)
+      ? extractCountRatio(reason)
+      : null;
+  const msgRatio =
+    parseMsgRatio(reason) ||
+    (sentBits && sentBits[2] ? `${sentBits[1]}/${sentBits[2]}` : null) ||
+    finishedMsgRatio ||
+    (opts?.target != null && opts.target > 0 && wantsMessages
+      ? `${msgs}/${opts.target}`
+      : null);
 
   if (st === 'failed') return `${label} failed`;
   if (st === 'pending' || st === 'queued') return `${label} waiting`;
   if (st === 'running') {
+    let ratio = extractCountRatio(reason);
+    const done = progressCount(app.progress);
+    const target = opts?.target != null && opts.target > 0 ? opts.target : null;
+    if (!ratio && target != null && (done > 0 || st === 'running')) {
+      ratio = `${done}/${target}`;
+    }
     return ratio ? `${label} running ${ratio}` : `${label} running`;
   }
   if (st === 'completed') {
+    const rich =
+      Boolean(soft) ||
+      (likes != null && likes > 0) ||
+      Boolean(likeRatio) ||
+      /\bmessages?\b|finder\s+likes|switched to likes/i.test(reason);
+    if (rich) {
+      const bits: string[] = [];
+      if (msgRatio) bits.push(`${msgRatio} messages`);
+      else if (msgs > 0 && opts?.target) bits.push(`${msgs}/${opts.target} messages`);
+      else if (msgs > 0) bits.push(`${msgs} messages`);
+      if (likeRatio && !msgRatio) bits.push(`${likeRatio} likes`);
+      else if (likes != null && (likes > 0 || soft)) bits.push(`${likes} likes`);
+      if (soft) bits.push(soft);
+      if (bits.length) return `${label} ${bits.join(', ')}`;
+    }
+    let ratio = extractCountRatio(reason) || msgRatio;
+    if (!ratio && opts?.target != null && opts.target > 0) {
+      const alone = reason.match(/\b(?:sent|swiped|finished|done)\s+(\d+)\b/i);
+      if (alone) ratio = `${alone[1]}/${opts.target}`;
+      else if (progressCount(app.progress) > 0) {
+        ratio = `${progressCount(app.progress)}/${opts.target}`;
+      } else if (msgs > 0) {
+        ratio = `${msgs}/${opts.target}`;
+      }
+    }
     return ratio ? `${label} ${ratio} done` : `${label} done`;
   }
-  if (st) return ratio ? `${label} ${st} ${ratio}` : `${label} ${st}`;
+  if (st) {
+    const ratio = extractCountRatio(reason);
+    return ratio ? `${label} ${st} ${ratio}` : `${label} ${st}`;
+  }
   return label;
 }
 
@@ -147,10 +284,14 @@ export function formatWorkflowStatus(
         target: a.app && targets ? targets[a.app] : null,
       })
     );
-    return {
-      overall: st === 'failed' ? 'Failed' : 'Completed',
-      lines,
-    };
+    // Soft-limit fails (out of likes / daily limit) still show Completed.
+    const anyHardFail = (live.apps || []).some((a) => {
+      const ast = String(a.status || '').toLowerCase();
+      if (ast !== 'failed') return false;
+      return !extractSoftLimitNote(a.reason, a.stopped_reason || a.soft_limit);
+    });
+    const overall = st === 'failed' && anyHardFail ? 'Failed' : 'Completed';
+    return { overall, lines };
   }
   const cleaned = stripJobResultNoise(fallbackLast);
   return cleaned ? { overall: cleaned, lines: [] } : { overall: '', lines: [] };
