@@ -606,41 +606,17 @@ def _parse_counts_from_text(text: str) -> Tuple[int, int]:
 def job_progress(job: Dict[str, Any]) -> Dict[str, int]:
     """Swipes / messages sent / failed from a dating job state (status layer).
 
-    Also scrapes stored result text so past sessions (pre structured fields)
-    still show real like/message counts on the workflow card.
+    Uses the same counter snapshot helper as durable dating stats so failed or
+    stopped workflow rows still show real per app progress across every fixed
+    runner, including Tagged's ``tagged_fixed.done`` and Yubo's ``yubo_card``.
     """
     st = job.get("state") if isinstance(job.get("state"), dict) else {}
-    swipes = int(st.get("swipes_done") or 0) or int(st.get("live_likes_done") or 0)
-    messages = int(st.get("openers_sent") or 0) or int(
-        st.get("live_messages_done") or 0
-    )
-    for nest_key in (
-        "yubo_card",
-        "hily_run",
-        "tagged_run",
-        "hinge_fixed",
-        "fb_dating",
-        "boo_run",
-    ):
-        nest = st.get(nest_key)
-        if isinstance(nest, dict):
-            messages = max(
-                messages,
-                int(nest.get("sent") or 0),
-                int(nest.get("msg_sent") or 0),
-            )
-            swipes = max(swipes, int(nest.get("likes") or nest.get("swipes") or 0))
-            fc = nest.get("fc") if isinstance(nest.get("fc"), dict) else {}
-            bulk_m = (
-                fc.get("bulk_message_new")
-                if isinstance(fc.get("bulk_message_new"), dict)
-                else {}
-            )
-            if bulk_m:
-                messages = max(messages, int(bulk_m.get("done") or 0))
-    bulk = st.get("bulk_swipe") if isinstance(st.get("bulk_swipe"), dict) else {}
-    if bulk:
-        swipes = max(swipes, int(bulk.get("done") or 0), int(bulk.get("likes") or 0))
+    try:
+        from dating_stats_io import _counter_snapshot
+    except ImportError:
+        from backend.dating_stats_io import _counter_snapshot  # type: ignore
+
+    messages, swipes = _counter_snapshot(st, job)
     txt_m, txt_l = _parse_counts_from_text(_job_text_blob(job))
     messages = max(messages, txt_m)
     swipes = max(swipes, txt_l)
@@ -693,6 +669,9 @@ def normalize_job_outcome(job: Dict[str, Any]) -> Dict[str, Any]:
         pass
     if soft:
         bits.append(soft)
+    elif cleaned:
+        # Hard fail / stop: keep the partial counts AND the reason.
+        bits.append(cleaned)
     reason = ", ".join(bits) if bits else cleaned
     missing: List[str] = []
     if soft == "out of likes" and not prog.get("swipes"):
