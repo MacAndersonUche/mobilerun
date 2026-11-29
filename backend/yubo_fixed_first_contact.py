@@ -469,13 +469,10 @@ def plan_yubo_fixed_first_contact(
                 "yubo_fixed_fc_wait_composer",
             )
         box = composer_text(ui_tree)
-        focused = False
-        for n in _parse_compact_nodes(ui_tree):
-            if n.get("editable") and n.get("focused"):
-                focused = True
-                break
         if not bulk.get("typed") or box.lower() != text.lower():
-            if not focused:
+            # Always tap once before type — tree focused=True is unreliable
+            # after Direct (prod task_32e93b45c713cba5).
+            if not bulk.get("composer_focused"):
                 focus_tries = int(bulk.get("focus_tries") or 0) + 1
                 bulk["focus_tries"] = focus_tries
                 st["bulk_message_new"] = bulk
@@ -492,6 +489,8 @@ def plan_yubo_fixed_first_contact(
                         },
                         "yubo_fixed_fc_focus_fail",
                     )
+                bulk["composer_focused"] = True
+                st["bulk_message_new"] = bulk
                 return _fp(
                     {
                         "action": "tap",

@@ -41,7 +41,7 @@ def test_send_arrow_ignores_keyboard_key_below_composer():
 
 def test_card_send_taps_arrow_when_keyboard_is_in_the_tree():
     st: dict = {}
-    for t in (DECK, DIRECT, TYPED_KB):
+    for t in (DECK, DIRECT, DIRECT, TYPED_KB):
         a = _p(t, st, target=1)
     assert a["fastpath_step"] == "yubo_card_send"
     assert (a["x"], a["y"]) == SEND_XY
@@ -50,14 +50,14 @@ def test_card_send_taps_arrow_when_keyboard_is_in_the_tree():
 def test_two_unconfirmed_sends_stop_with_nothing_confirmed():
     """Don't swipe a third card if Direct never left the box twice."""
     st: dict = {}
-    for t in (DECK, DIRECT, TYPED):
+    for t in (DECK, DIRECT, DIRECT, TYPED):
         _p(t, st, target=5)
     assert _p(TYPED, st, target=5)["fastpath_step"] == "yubo_card_send_retry"
     a = _p(TYPED, st, target=5)
     assert a["fastpath_step"] == "yubo_card_close_sheet"
     assert st["yubo_card"]["unconfirmed"] == 1 and st["yubo_card"]["sent"] == 0
     _p(DECK, st, target=5)  # swipe first card
-    for t in (DECK2, DIRECT, TYPED):
+    for t in (DECK2, DIRECT, DIRECT, TYPED):
         _p(t, st, target=5)
     assert _p(TYPED, st, target=5)["fastpath_step"] == "yubo_card_send_retry"
     a = _p(TYPED, st, target=5)

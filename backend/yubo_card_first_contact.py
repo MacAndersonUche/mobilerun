@@ -331,6 +331,7 @@ def plan_yubo_card_first_contact(
             )
             yc["focus_tries"] = 0
             yc["typed_n"] = 0
+            yc["composer_focused"] = False
             return _act(
                 "tap",
                 "yubo_card_select_direct",
@@ -339,10 +340,11 @@ def plan_yubo_card_first_contact(
                 y=int(xy[1]),
             )
         yc["direct_tries"] = 0
-        # Tagged/FB pattern (prod 29 Nov): after Direct, the tile can steal
-        # focus from the EditText. Typing with no focused field leaves the
-        # box empty (task_f65c541f535d4f74) while Tagged (which passes
-        # composer xy and focuses first) lands the same saved templates.
+        # Always tap the EditText once after Direct before type. Prod
+        # task_32e93b45c713cba5 (29 Nov 04:47 UK, SHA d6363fce): cards 1–3
+        # typed with text_landed, card 4 skipped focus because the tree
+        # reported focused=True then input_text failed ("focus a text
+        # field"). Tree focus is not trustworthy after the Direct tile.
         edit_xy = _composer(ui_tree)
         if not edit_xy:
             return _act(
@@ -353,13 +355,8 @@ def plan_yubo_card_first_contact(
                 delay_s=1.0,
             )
         box = composer_text(ui_tree)
-        focused = False
-        for n in _parse_compact_nodes(ui_tree):
-            if n.get("editable") and n.get("focused"):
-                focused = True
-                break
         if box.lower() != text.lower():
-            if not focused:
+            if not yc.get("composer_focused"):
                 focus_tries = int(yc.get("focus_tries") or 0) + 1
                 yc["focus_tries"] = focus_tries
                 if focus_tries > 2:
@@ -368,6 +365,7 @@ def plan_yubo_card_first_contact(
                         "yubo_card_focus_failed",
                         "Yubo Direct box never took focus — stop, nothing typed",
                     )
+                yc["composer_focused"] = True
                 return _act(
                     "tap",
                     "yubo_card_focus_composer",
@@ -470,6 +468,7 @@ def plan_yubo_card_first_contact(
         yc["card"] = name
         yc["typed_n"] = 0
         yc["focus_tries"] = 0
+        yc["composer_focused"] = False
         xy = _pill(ui_tree)
         return _act(
             "tap",
