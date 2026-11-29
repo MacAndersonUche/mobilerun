@@ -124,18 +124,15 @@ def test_never_types_or_sends_on_blast():
     assert a["action"] == "fail" and "Blast" in a["reason"]
 
 
-def test_sheet_closing_to_deck_alone_does_not_count_as_sent():
-    """Missed send + deck must not count (task_c6bfe86c Hannah false sent)."""
+def test_sheet_closing_to_deck_counts_as_sent_like_0041():
+    """00:41 (task_dab6f415): closed_to_deck after up-arrow counted as sent."""
     st: dict = {}
     for t in (DECK, DIRECT, TYPED):
         _p(t, st, target=1)
-    # Sheet closed / deck only — wait, then skip unconfirmed (sent stays 0).
-    waits = [_p(DECK, st, target=1) for _ in range(3)]
-    assert all(w["fastpath_step"] == "yubo_card_wait_sent" for w in waits)
+    # After send, deck alone → count + swipe (restored 00:41 sent signal).
     a = _p(DECK, st, target=1)
-    assert a["fastpath_step"] == "yubo_card_skip_current"
-    assert st["yubo_card"]["sent"] == 0
-    assert st["yubo_card"]["unconfirmed"] == 1
+    assert st["yubo_card"]["sent"] == 1
+    assert a["fastpath_step"] == "yubo_card_fixed_like_swipe"
 
 
 def test_message_sent_toast_counts_and_never_more_than_n_sends():
@@ -176,8 +173,6 @@ def test_text_still_in_box_retries_once_then_skips():
     a = _p(TYPED, st)
     assert a["fastpath_step"] == "yubo_card_send_retry"
     a = _p(TYPED, st)
-    assert a["fastpath_step"] == "yubo_card_ime_send"
-    a = _p(TYPED, st)
     assert a["fastpath_step"] == "yubo_card_skip_current"
     assert a["action"] == "press_button" and a.get("button") == "back"
     assert st["yubo_card"]["sent"] == 0
@@ -203,11 +198,10 @@ def test_type_never_lands_after_retries_skips_card():
     assert st["yubo_card"]["sent"] == 0
 
 
-def test_partial_composer_waits_then_retypes_before_skip():
-    """Half-typed opener: wait once, clear+retype once, only then skip."""
+def test_partial_composer_retypes_like_0041_then_skips():
+    """00:41: partial box → clear+retype (no wait_typed); then skip-once."""
     from backend.yubo_card_first_contact import plan_yubo_card_first_contact
 
-    # Build a Direct sheet tree whose EditText holds a proper prefix.
     partial = TYPED.replace("hey how are you", "hey how are")
     st: dict = {}
     _p(DECK, st)
@@ -215,18 +209,7 @@ def test_partial_composer_waits_then_retypes_before_skip():
     if a["fastpath_step"] == "yubo_card_select_direct":
         a = _p(DIRECT, st)
     assert a["fastpath_step"] == "yubo_card_type"
-    # After first type attempt, planner sees partial prefix → wait.
-    a = plan_yubo_card_first_contact(
-        INSTR,
-        partial,
-        [],
-        state=st,
-        message="hey how are you",
-        target=2,
-    )
-    assert a["fastpath_step"] == "yubo_card_wait_typed"
-    assert st["yubo_card"]["typed_waited"] is True
-    # Still partial → clear+retype (typed_n advances).
+    # Partial ≠ full → second type attempt (typed_n=2), not wait_typed.
     a = plan_yubo_card_first_contact(
         INSTR,
         partial,
@@ -237,8 +220,8 @@ def test_partial_composer_waits_then_retypes_before_skip():
     )
     assert a["fastpath_step"] == "yubo_card_type"
     assert a.get("clear") is True
-    assert "humanize" not in a  # default humanize like task_dab6f415
-    # Still partial after retype budget → skip, not send, not counted.
+    assert "humanize" not in a
+    # Still partial after typed_n budget → skip, not send.
     a = plan_yubo_card_first_contact(
         INSTR,
         partial,

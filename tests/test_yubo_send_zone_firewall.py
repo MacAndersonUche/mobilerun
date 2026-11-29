@@ -113,8 +113,8 @@ def test_unrelated_tap_not_allowed_via_yubo_zone():
     assert out.get("_tap_firewall") != "yubo_send_zone"
 
 
-def test_ime_send_fallback_before_skip():
-    """After tap retry, try IME send once before skipping the card."""
+def test_send_retry_then_skip_without_ime_fallback():
+    """00:41 path: one up-arrow retry, then skip-once (no IME send)."""
     st: dict = {
         "yubo_card": {
             "sent": 0,
@@ -133,6 +133,4 @@ def test_ime_send_fallback_before_skip():
         message="hey how are you",
         target=5,
     )
-    assert a["fastpath_step"] == "yubo_card_ime_send"
-    assert a["action"] == "ime_action"
-    assert a.get("ime_action") == "send"
+    assert a["fastpath_step"] == "yubo_card_skip_current"
