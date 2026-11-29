@@ -434,3 +434,37 @@ def test_false_count_is_rolled_back_if_text_still_in_box():
         "fb_dating_fc_focus_send",
         "fb_dating_fc_not_sent",
     )
+
+
+def test_type_failure_skips_profile_and_marks_name():
+    tree = (
+        '<hierarchy packages="com.facebook.katana"><w p="com.facebook.katana" a="1">'
+        '<n t="Ava" c="0" />'
+        '<n t="" h="Say something about this photo..." e="1" f="1" c="1" '
+        'xy="472,1324" b="[74,1298][871,1351]" />'
+        "</w></hierarchy>"
+    )
+    st = {
+        "bulk_message_new": {
+            "done": 0,
+            "type_tries": 2,
+            "typed": True,
+            "name": "Ava",
+            "text": "good evening beautiful",
+            "skip_names": [],
+        }
+    }
+    act = plan_facebook_dating_fixed_first_contact(
+        "send 1 first contact messages on facebook dating",
+        tree,
+        ["Focus the photo comment box before typing"],
+        state=st,
+        dry_run=False,
+        message="good evening beautiful",
+        target=1,
+    )
+    assert act["action"] == "press_button"
+    assert act["button"] == "back"
+    assert act["fastpath_step"] == "fb_dating_fc_skip_current"
+    assert "Ava" in st["bulk_message_new"]["skip_names"]
+    assert st["bulk_message_new"]["last_skip_reason"] == "type_failed"
