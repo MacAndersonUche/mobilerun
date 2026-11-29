@@ -473,8 +473,141 @@ def app_label(pkg: Optional[str]) -> str:
     return RUN_APPS.get(pkg or "", (str(pkg or "app"),))[0].title()
 
 
+# Soft ends: daily/message/like limits. Read-time remap so a past session
+# that hard-failed on a paywall still shows as done with a short reason.
+_SOFT_LIMIT_KEYS = (
+    "message_limit",
+    "daily_limit",
+    "out_of_likes",
+    "allowance_exhausted",
+    "swipes_exhausted",
+)
+
+
+def _job_text_blob(job: Dict[str, Any]) -> str:
+    """Concatenate stored result/error/state notes/history for read-time parse."""
+    parts: List[str] = [
+        str(job.get("result") or ""),
+        str(job.get("error") or ""),
+    ]
+    st = job.get("state") if isinstance(job.get("state"), dict) else {}
+    for k in ("last_action", "goal_result", "last_result"):
+        parts.append(str(st.get(k) or ""))
+    hist = st.get("history")
+    if isinstance(hist, list):
+        parts.extend(str(h) for h in hist[-40:])
+    for nest_key in ("hily_run", "boo_run", "tinder_run", "hinge_fixed", "fb_dating"):
+        nest = st.get(nest_key)
+        if isinstance(nest, dict):
+            parts.append(str(nest.get("msg_end") or ""))
+            if nest.get("_daily_limit"):
+                parts.append("daily limit reached")
+            if nest.get("stopped_reason"):
+                parts.append(str(nest.get("stopped_reason")))
+            fc = nest.get("fc") if isinstance(nest.get("fc"), dict) else {}
+            bulk = (
+                fc.get("bulk_message_new")
+                if isinstance(fc.get("bulk_message_new"), dict)
+                else {}
+            )
+            if bulk.get("stopped_reason"):
+                parts.append(str(bulk.get("stopped_reason")))
+    return " ".join(p for p in parts if p)
+
+
+def _clean_status_text(s: str) -> str:
+    """Short status text: drop planner ids / latency; no em/en dashes."""
+    t = str(s or "")
+    t = re.sub(
+        r"\s*[·•|,;:-]?\s*p50\s*=\s*[\d.]+\s*ms(?:\s+p95\s*=\s*[\d.]+\s*ms)?",
+        "",
+        t,
+        flags=re.I,
+    )
+    t = re.sub(r"\s*[·•|,;:-]?\s*p95\s*=\s*[\d.]+\s*ms", "", t, flags=re.I)
+    t = re.sub(r"\s*\(\s*daily\s+cap\s+\d+\s*\)", "", t, flags=re.I)
+    t = re.sub(r"\s*\([a-z][a-z0-9]*(?:_[a-z0-9]+)+\)", "", t, flags=re.I)
+    t = t.replace("—", ",").replace("–", ",").replace(" - ", ", ")
+    t = re.sub(r"\s{2,}", " ", t).strip(" ,;.")
+    return t
+
+
+def detect_soft_limit(job: Dict[str, Any]) -> Optional[str]:
+    """Return a short soft-limit label, or None. Uses stored text only."""
+    st = job.get("state") if isinstance(job.get("state"), dict) else {}
+    for nest_key in ("hily_run", "boo_run", "tinder_run"):
+        nest = st.get(nest_key)
+        if isinstance(nest, dict):
+            if nest.get("_daily_limit"):
+                return "daily limit reached"
+            sr = str(nest.get("stopped_reason") or "").lower()
+            if sr in (
+                "message_limit",
+                "daily_limit",
+                "out_of_likes",
+                "allowance_exhausted",
+            ):
+                return {
+                    "message_limit": "message limit reached",
+                    "daily_limit": "daily limit reached",
+                    "out_of_likes": "out of likes",
+                    "allowance_exhausted": "allowance exhausted",
+                }[sr]
+    blob = _job_text_blob(job).lower()
+    if "message limit" in blob or "switched to likes" in blob:
+        return "message limit reached"
+    if "daily limit" in blob or "boo infinity" in blob:
+        return "daily limit reached"
+    if (
+        "out of likes" in blob
+        or "you're all out of likes" in blob
+        or "like limits encourage" in blob
+        or "get more likes" in blob
+    ):
+        return "out of likes"
+    pkg = str(
+        job.get("dating_app") or st.get("current_app") or job.get("package") or ""
+    ).lower()
+    # Past Bumble runs hard-failed on the Get CTA of the out-of-likes sheet.
+    if "bumble" in pkg and (
+        "get cta" in blob or "paid wording (get" in blob or "get more likes" in blob
+    ):
+        return "out of likes"
+    return None
+
+
+def _parse_counts_from_text(text: str) -> Tuple[int, int]:
+    """Best-effort messages / likes from a free-text job result."""
+    s = _clean_status_text(text)
+    messages = 0
+    likes = 0
+    m = re.search(r"\bsent\s+(\d+)\s*/\s*\d+\b", s, flags=re.I) or re.search(
+        r"\b(\d+)\s*/\s*\d+\s+messages?\b", s, flags=re.I
+    )
+    if m:
+        messages = int(m.group(1))
+    m = re.search(r"\b(\d+)\s*/\s*\d+\s+finder\s+likes\b", s, flags=re.I) or re.search(
+        r"\b(\d+)\s*/\s*\d+\s+likes\b", s, flags=re.I
+    )
+    if m:
+        likes = int(m.group(1))
+    if not likes:
+        m = re.search(r"\b(\d+)\s+likes\b", s, flags=re.I)
+        if m:
+            likes = int(m.group(1))
+    if not likes:
+        m = re.search(r"\b(?:swiped|finished)\s+(\d+)\s*/\s*\d+\b", s, flags=re.I)
+        if m:
+            likes = int(m.group(1))
+    return messages, likes
+
+
 def job_progress(job: Dict[str, Any]) -> Dict[str, int]:
-    """Swipes / messages sent / failed from a dating job state (status layer)."""
+    """Swipes / messages sent / failed from a dating job state (status layer).
+
+    Also scrapes stored result text so past sessions (pre structured fields)
+    still show real like/message counts on the workflow card.
+    """
     st = job.get("state") if isinstance(job.get("state"), dict) else {}
     swipes = int(st.get("swipes_done") or 0) or int(st.get("live_likes_done") or 0)
     messages = int(st.get("openers_sent") or 0) or int(
@@ -490,13 +623,98 @@ def job_progress(job: Dict[str, Any]) -> Dict[str, int]:
     ):
         nest = st.get(nest_key)
         if isinstance(nest, dict):
-            messages = max(messages, int(nest.get("sent") or 0))
+            messages = max(
+                messages,
+                int(nest.get("sent") or 0),
+                int(nest.get("msg_sent") or 0),
+            )
             swipes = max(swipes, int(nest.get("likes") or nest.get("swipes") or 0))
-    failed = 1 if str(job.get("status") or "") == "failed" else 0
+            fc = nest.get("fc") if isinstance(nest.get("fc"), dict) else {}
+            bulk_m = (
+                fc.get("bulk_message_new")
+                if isinstance(fc.get("bulk_message_new"), dict)
+                else {}
+            )
+            if bulk_m:
+                messages = max(messages, int(bulk_m.get("done") or 0))
+    bulk = st.get("bulk_swipe") if isinstance(st.get("bulk_swipe"), dict) else {}
+    if bulk:
+        swipes = max(swipes, int(bulk.get("done") or 0), int(bulk.get("likes") or 0))
+    txt_m, txt_l = _parse_counts_from_text(_job_text_blob(job))
+    messages = max(messages, txt_m)
+    swipes = max(swipes, txt_l)
+    soft = detect_soft_limit(job)
+    raw_failed = str(job.get("status") or "") == "failed"
+    failed = 1 if raw_failed and not soft else 0
     return {
         "swipes": swipes,
         "messages_sent": messages,
         "failed": failed,
+    }
+
+
+def normalize_job_outcome(job: Dict[str, Any]) -> Dict[str, Any]:
+    """Read-time per-app status for workflow cards (no rerun required).
+
+    Soft limit / paywall ends (message limit, daily limit, out of likes)
+    display as completed with counts + short reason, even when the stored
+    job status was ``failed``.
+    """
+    raw = str(job.get("status") or "") or "unknown"
+    soft = detect_soft_limit(job)
+    prog = job_progress(job)
+    raw_reason = ""
+    if raw == "failed":
+        raw_reason = str(job.get("error") or job.get("result") or "failed")
+    elif raw == "completed":
+        raw_reason = str(job.get("result") or "completed")
+    else:
+        raw_reason = str(job.get("result") or job.get("error") or "")
+    cleaned = _clean_status_text(raw_reason)
+    status = raw
+    if soft and raw in ("failed", "completed", "stopped"):
+        status = "completed"
+    # Build a short display reason the frontend can format.
+    bits: List[str] = []
+    if prog.get("messages_sent") or (
+        soft == "message limit reached" or "sent " in cleaned.lower()
+    ):
+        # Prefer explicit sent N/M from text when present
+        m = re.search(r"\bsent\s+(\d+)\s*/\s*(\d+)\b", cleaned, flags=re.I)
+        if m:
+            bits.append(f"{m.group(1)}/{m.group(2)} messages")
+        elif prog.get("messages_sent"):
+            bits.append(f"{prog['messages_sent']} messages")
+    if prog.get("swipes"):
+        bits.append(f"{prog['swipes']} likes")
+    elif soft == "out of likes" and "likes" not in " ".join(bits).lower():
+        # Count missing from stored state/result: still name the soft end.
+        pass
+    if soft:
+        bits.append(soft)
+    reason = ", ".join(bits) if bits else cleaned
+    missing: List[str] = []
+    if soft == "out of likes" and not prog.get("swipes"):
+        missing.append("like count")
+    if (
+        soft == "message limit reached"
+        and not prog.get("swipes")
+        and not re.search(r"finder\s+likes|\b\d+\s+likes\b", cleaned, flags=re.I)
+    ):
+        missing.append("like count after message limit")
+    return {
+        "status": status,
+        "reason": reason,
+        "progress": prog,
+        "stopped_reason": {
+            "message limit reached": "message_limit",
+            "daily limit reached": "daily_limit",
+            "out of likes": "out_of_likes",
+            "allowance exhausted": "allowance_exhausted",
+        }.get(soft or "", ""),
+        "soft_limit": soft or "",
+        "missing": missing,
+        "raw_status": raw,
     }
 
 
@@ -598,13 +816,24 @@ def live_session(
         )
         if pkg and pkg not in RUN_APPS and "#" in pkg:
             continue  # skip internal like-after steps in UI
-        st = str(j.get("status") or "")
-        prog = job_progress(j)
-        reason = ""
-        if st == "failed":
-            reason = str(j.get("error") or j.get("result") or "failed")
-        elif st == "completed":
-            reason = str(j.get("result") or "completed")
+        raw_st = str(j.get("status") or "")
+        outcome = normalize_job_outcome(j)
+        # Running jobs keep live status; finished ones use read-time remap
+        # so soft limits (message/daily/out of likes) show as completed.
+        if raw_st == "running":
+            st = "running"
+            reason = str(j.get("result") or "")
+            prog = job_progress(j)
+            stopped = ""
+            soft = ""
+            missing: List[str] = []
+        else:
+            st = str(outcome.get("status") or raw_st or "unknown")
+            reason = str(outcome.get("reason") or "")
+            prog = outcome.get("progress") or job_progress(j)
+            stopped = str(outcome.get("stopped_reason") or "")
+            soft = str(outcome.get("soft_limit") or "")
+            missing = list(outcome.get("missing") or [])
         apps_out.append(
             {
                 "app": pkg,
@@ -612,10 +841,13 @@ def live_session(
                 "status": st or "unknown",
                 "reason": reason,
                 "progress": prog,
+                "stopped_reason": stopped,
+                "soft_limit": soft,
+                "missing": missing,
                 "job_id": j.get("job_id"),
             }
         )
-        if st == "running":
+        if raw_st == "running":
             running_job = j
 
     # Pending apps from the active job's remaining queue

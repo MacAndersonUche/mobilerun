@@ -66,6 +66,15 @@ _PAID_PHRASES = (
     "second time's a charm",
     "compliments left",
 )
+# Owner 28 Nov 2026: "You're all out of likes / Like limits encourage
+# thoughtful swiping… / Get more likes now" — terminal free-limit, not fail.
+_OUT_OF_LIKES_PHRASES = (
+    "you're all out of likes",
+    "you are all out of likes",
+    "out of likes",
+    "like limits encourage",
+    "like limits encourage thoughtful swiping",
+)
 _MATCH_PHRASES = (
     "it's a match",
     "its a match",
@@ -227,11 +236,24 @@ def visible_ui_text(tree: str) -> str:
     return " ".join(parts)
 
 
+def is_bumble_out_of_likes(tree: str) -> bool:
+    """True on the free daily like-limit sheet (never buy Get more likes)."""
+    low = visible_ui_text(tree).lower()
+    if not low:
+        return False
+    if any(p in low for p in _OUT_OF_LIKES_PHRASES):
+        return True
+    if "get more likes" in low and ("limit" in low or "out of" in low):
+        return True
+    return False
+
+
 def bumble_fixed_guard(tree: str) -> Optional[str]:
     """Return an abort reason if paid / match wording is visible, else None.
 
     'Get', 'Buy', and 'Super' only match CTAs / exact button labels so a bio
     like \"Let's get together\" or \"I'm super outgoing\" is not a stop.
+    Out-of-likes is a separate terminal (see is_bumble_out_of_likes).
     """
     nodes = _visible_nodes(tree)
     labels = []
@@ -695,6 +717,7 @@ def _done(
     verified: bool = False,
     coords: Optional[Tuple[int, int, int, int, int]] = None,
     done: int = 0,
+    stopped_reason: str = "",
 ) -> Dict[str, Any]:
     act: Dict[str, Any] = {
         "action": "done",
@@ -706,6 +729,8 @@ def _done(
         "_no_llm_handoff": True,
         "likes_done": int(done),
     }
+    if stopped_reason:
+        act["stopped_reason"] = stopped_reason
     if coords:
         act["like_swipe"] = {
             "x1": coords[0],
@@ -714,7 +739,12 @@ def _done(
             "y2": coords[3],
             "duration_ms": coords[4],
         }
-    return _fp(act, "bumble_fixed_done")
+    step = (
+        "bumble_fixed_out_of_likes"
+        if stopped_reason == "out_of_likes"
+        else "bumble_fixed_done"
+    )
+    return _fp(act, step)
 
 
 def badoo_fixed_on_deck(tree: str) -> bool:
@@ -894,6 +924,18 @@ def plan_fixed_swipe(
             f"(dump failed, swipe anyway) ({planner})"
         )
 
+    # Daily free like limit: end as done (never Get more likes now / fail).
+    if app == "bumble" and is_bumble_out_of_likes(ui_tree):
+        bulk["awaiting_verify"] = False
+        st["bulk_swipe"] = bulk
+        return _done(
+            f"{label} {done} likes, out of likes",
+            planner,
+            dry_run,
+            done=done,
+            stopped_reason="out_of_likes",
+        )
+
     blocked = bumble_fixed_guard(ui_tree)
     if blocked and "match" not in blocked:
         # r45: a paid upsell popup (Buy Credits / Premium) with a free Close /
@@ -922,6 +964,20 @@ def plan_fixed_swipe(
                 f"{app}_fixed_close_paid_popup",
             )
     if blocked:
+        # Get CTA with no free dismiss after likes: treat Bumble as out of likes
+        # so the workflow is completed, not Failed.
+        if app == "bumble" and (
+            "get cta" in blocked.lower() or "get more likes" in blocked.lower()
+        ):
+            bulk["awaiting_verify"] = False
+            st["bulk_swipe"] = bulk
+            return _done(
+                f"{label} {done} likes, out of likes",
+                planner,
+                dry_run,
+                done=done,
+                stopped_reason="out_of_likes",
+            )
         return _fail(
             f"{label} fixed swipe aborted: {blocked} — no tap ({planner})",
             planner,
