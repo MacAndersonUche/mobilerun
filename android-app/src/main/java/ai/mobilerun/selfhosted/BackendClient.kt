@@ -1419,13 +1419,11 @@ class BackendClient(private val context: Context) {
                         val text = params?.get("text") as? String ?: ""
                         val clear = params?.get("clear") as? Boolean ?: false
                         val humanize = params?.get("humanize") as? Boolean ?: true
-                        // Best-effort IME select (never blocks on picker). Prefer our
-                        // keyboard when already enabled; otherwise a11y SET_TEXT.
-                        try {
-                            ai.mobilerun.selfhosted.input.ImeSessionController.ensureSelected(context)
-                        } catch (e: Exception) {
-                            Log.w(tag, "ensureSelected before type: ${e.message}")
-                        }
+                        // Do NOT auto-switch the system IME here. Facebook Dating
+                        // breaks when Mobilerun Keyboard is forced; Yubo needs it
+                        // and the cloud agent calls ensure_ime only for Yubo.
+                        // If our IME is already selected + bound, tryAutomationInput
+                        // uses it; otherwise FALLBACK to a11y SET_TEXT.
                         val focus = ai.mobilerun.selfhosted.input.MobilerunKeyboardIME
                             .getInstance()?.focusedFieldInfo()
                             ?: a11yService?.focusedEditableMeta().orEmpty()

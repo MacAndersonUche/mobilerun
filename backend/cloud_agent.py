@@ -3836,39 +3836,60 @@ def save_detector_miss_tree(
 
 
 def _maybe_restore_ime(job: Dict[str, Any], device_id: str, call_device) -> None:
-    """Restore the user's keyboard after a messaging task ends."""
+    """Restore the user's keyboard after a messaging task ends / fails."""
     state = job.get("state") if isinstance(job.get("state"), dict) else {}
-    if not state.get("ime_ensured") or state.get("ime_restored"):
+    if state.get("ime_restored"):
         return
+    # Best-effort even when ime_ensured was never set — Portal IME left on
+    # from a prior Yubo type breaks Facebook Dating on this phone.
     try:
         call_device(device_id, "restore_ime", {}, timeout_s=10)
         state["ime_restored"] = True
+        state["yubo_ime_active"] = False
         job["state"] = state
     except Exception as e:
         logger.warning("restore_ime failed: %s", e)
 
 
-def _ensure_portal_ime_before_type(
+def _action_is_yubo(action: Optional[Dict[str, Any]]) -> bool:
+    """True for Yubo Direct / card planners (Portal IME required to type)."""
+    if not isinstance(action, dict):
+        return False
+    planner = str(action.get("planner") or "").lower()
+    step = str(
+        action.get("fastpath_step") or action.get("_fastpath_step") or ""
+    ).lower()
+    pkg = str(
+        action.get("package") or action.get("_package") or action.get("screen") or ""
+    ).lower()
+    if "yubo" in planner or step.startswith("yubo_"):
+        return True
+    return "yellw" in pkg or pkg == "co.yellw.yellowapp"
+
+
+def _instruction_is_yubo(instruction: str) -> bool:
+    low = (instruction or "").lower()
+    return "yubo" in low or "yellw" in low
+
+
+def _ensure_yubo_portal_ime(
     device_id: str, call_device, action: Dict[str, Any]
 ) -> None:
-    """Keep Mobilerun Keyboard (Portal IME) selected for every input_text.
+    """Yubo-only: select Mobilerun Keyboard before input_text.
 
-    Device order is IME commit when selected+bound, else a11y SET_TEXT.
-    Facebook/Tagged already type via a11y with Portal IME on (FALLBACK when
-    no InputConnection); Yubo's Direct box fails under Samsung HoneyBoard
-    with 'focus a text field' (task_90f5a5cf0294c8ca) and needs the Portal
-    IME bound. One shared ensure — no per-app switch. Job cleanup restores
-    the prior IME via restore_ime when ime_ensured is set.
+    Mac confirmed Facebook Dating breaks with Portal IME active; Yubo's
+    Direct box needs it (HoneyBoard → 'focus a text field'). Other apps
+    must never have Portal IME forced.
     """
     try:
         raw = call_device(device_id, "ensure_ime", {}, timeout_s=5)
     except Exception as e:
         raise RuntimeError(
-            "Typing needs Mobilerun Keyboard (Portal IME) selected — "
+            "Yubo typing needs Mobilerun Keyboard (Portal IME) selected — "
             f"ensure_ime failed: {e}"
         ) from e
     if isinstance(raw, dict):
-        action["_portal_ime"] = raw
+        action["_yubo_ime"] = raw
     selected = bool(isinstance(raw, dict) and raw.get("selected"))
     if not selected:
         needs = bool(isinstance(raw, dict) and raw.get("needs_user"))
@@ -3876,11 +3897,23 @@ def _ensure_portal_ime_before_type(
         if isinstance(raw, dict):
             prev = str(raw.get("previous") or raw.get("current") or "")
         raise RuntimeError(
-            "Typing needs Mobilerun Keyboard (Portal IME) selected — "
+            "Yubo typing needs Mobilerun Keyboard (Portal IME) selected — "
             "open the keyboard picker on the phone and choose "
             f"'Mobilerun Keyboard' (needs_user={needs} previous={prev or '?'})"
         )
-    action["_portal_ime_selected"] = True
+    action["_yubo_ime_selected"] = True
+
+
+def _restore_user_ime(
+    device_id: str, call_device, action: Optional[Dict[str, Any]] = None
+) -> None:
+    """Restore Samsung/user IME after Yubo, or before a non-Yubo type."""
+    try:
+        raw = call_device(device_id, "restore_ime", {}, timeout_s=10)
+        if action is not None and isinstance(action, dict):
+            action["_ime_restored"] = raw if isinstance(raw, dict) else {"raw": raw}
+    except Exception as e:
+        logger.warning("restore_ime (user keyboard) failed: %s", e)
 
 
 def _back_to_root_before_home(
@@ -4606,6 +4639,14 @@ def execute_action(device_id: str, action: Dict[str, Any]) -> str:
         )
         if isinstance(raw, dict) and isinstance(raw.get("timing"), dict):
             action["_timing"] = raw["timing"]
+        # After Yubo Direct send, restore HoneyBoard so Portal IME is not left on.
+        step = str(
+            action.get("fastpath_step") or action.get("_fastpath_step") or ""
+        ).lower()
+        if _action_is_yubo(action) and (
+            step.endswith("_send") or "send" in step or step.endswith("_send_arrow")
+        ):
+            _restore_user_ime(device_id, call_device, action)
         label = str(
             action.get("label")
             or action.get("text")
@@ -4656,117 +4697,127 @@ def execute_action(device_id: str, action: Dict[str, Any]) -> str:
             raise RuntimeError(str(guarded.get("reason") or "message text guard"))
         action.update(guarded)
         text = str(action.get("text") or "")
-        # All apps: keep Portal IME selected before input_text. Yubo needs
-        # it (HoneyBoard → focus-a-text-field); FB/Tagged still type via
-        # IME or a11y FALLBACK with it on. Restore at job cleanup.
-        _ensure_portal_ime_before_type(device_id, call_device, action)
-        # Restore pre-#139 behavior for apps that pass composer xy (Tagged/FB).
-        # Yubo's last-good path (task_dab6f415fef4c7b5 on 6f9092ab) types with
-        # no planner Focus step and no forced live-tree resolve — do not invent
-        # a pre-tap when x/y are absent.
-        try:
-            fx = action.get("x")
-            fy = action.get("y")
-            if fx is not None and fy is not None and str(text or "").strip():
-                call_device(
-                    device_id,
-                    "tap",
-                    {"x": int(fx), "y": int(fy)},
-                    timeout_s=12,
-                )
-                time.sleep(0.35)
-                action["_pre_type_focus_xy"] = [int(fx), int(fy)]
-        except Exception as focus_err:
-            logger.info(
-                "pre-type composer tap skipped: %s",
-                focus_err,
-            )
+        yubo = _action_is_yubo(action)
         # Device ACK is fast (typing may continue briefly). Cap wait well above
         # the old 20s wall that caused offline_streak after chunked SET_TEXT.
         last_err: Optional[Exception] = None
         raw: Any = None
-        for attempt in range(3):
+        try:
+            if yubo:
+                # Yubo Direct needs Portal IME; restore HoneyBoard in finally.
+                _ensure_yubo_portal_ime(device_id, call_device, action)
+            else:
+                # Never type into FB/Tagged/etc with Portal IME still selected.
+                _restore_user_ime(device_id, call_device, action)
+            # Restore pre-#139 behavior for apps that pass composer xy (Tagged/FB).
+            # Yubo's last-good path types with no planner Focus step and no
+            # forced live-tree resolve — do not invent a pre-tap when x/y absent.
             try:
-                raw = call_device(
-                    device_id,
-                    "input_text",
-                    {
-                        "text": text,
-                        "clear": bool(action.get("clear")),
-                        # Discover planners paste (humanize=False, one
-                        # commit) so a chunked human-paced type cannot
-                        # silently drop the line; everything else keeps
-                        # the human-paced default.
-                        "humanize": bool(action.get("humanize", True)),
-                    },
-                    timeout_s=45,
-                )
-                last_err = None
-                break
-            except Exception as te:
-                last_err = te
-                low = str(te).lower()
-                focus_miss = "focus a text field" in low or "input_text failed" in low
-                if not focus_miss or attempt >= 2:
-                    raise
-                # Re-snapshot → tap editable / known ids → retry (max 2 recoveries)
-                try:
-                    info = _fetch_ui_tree_retry(device_id, call_device, attempts=2)
-                    tree = str(info.get("tree") or "")
-                    try:
-                        from dm_heuristics import (
-                            _tree_editable_center,
-                            _tree_id_center,
-                            _tree_node_center,
-                        )
-                    except ImportError:
-                        from backend.dm_heuristics import (  # type: ignore
-                            _tree_editable_center,
-                            _tree_id_center,
-                            _tree_node_center,
-                        )
-                    c = (
-                        _tree_editable_center(tree)
-                        or _tree_id_center(
-                            tree,
-                            "com.whatsapp:id/search_input",
-                            "com.whatsapp:id/search_bar_inner_layout",
-                            "com.whatsapp:id/entry",
-                            "com.whatsapp:id/search_src_text",
-                            "id/search_input",
-                            "id/search_bar_inner_layout",
-                            "id/entry",
-                            "id/search_src_text",
-                        )
-                        or _tree_node_center(
-                            tree,
-                            "Ask Meta AI or Search",
-                            "Search",
-                            "Type a message",
-                            "Message",
-                        )
-                    )
-                    if not c:
-                        raise
+                fx = action.get("x")
+                fy = action.get("y")
+                if fx is not None and fy is not None and str(text or "").strip():
                     call_device(
                         device_id,
                         "tap",
-                        {"x": int(c[0]), "y": int(c[1])},
+                        {"x": int(fx), "y": int(fy)},
                         timeout_s=12,
                     )
-                    time.sleep(0.45)
-                    action["_refocus_attempt"] = attempt + 1
-                    action["_refocus_xy"] = [int(c[0]), int(c[1])]
-                    logger.info(
-                        "input_text refocus attempt=%s xy=%s after %s",
-                        attempt + 1,
-                        c,
-                        te,
+                    time.sleep(0.35)
+                    action["_pre_type_focus_xy"] = [int(fx), int(fy)]
+            except Exception as focus_err:
+                logger.info(
+                    "pre-type composer tap skipped: %s",
+                    focus_err,
+                )
+            for attempt in range(3):
+                try:
+                    raw = call_device(
+                        device_id,
+                        "input_text",
+                        {
+                            "text": text,
+                            "clear": bool(action.get("clear")),
+                            # Discover planners paste (humanize=False, one
+                            # commit) so a chunked human-paced type cannot
+                            # silently drop the line; everything else keeps
+                            # the human-paced default.
+                            "humanize": bool(action.get("humanize", True)),
+                        },
+                        timeout_s=45,
                     )
-                except Exception:
-                    raise te from te
-        if last_err is not None:
-            raise last_err
+                    last_err = None
+                    break
+                except Exception as te:
+                    last_err = te
+                    low = str(te).lower()
+                    focus_miss = (
+                        "focus a text field" in low or "input_text failed" in low
+                    )
+                    if not focus_miss or attempt >= 2:
+                        raise
+                    # Re-snapshot → tap editable / known ids → retry
+                    try:
+                        info = _fetch_ui_tree_retry(device_id, call_device, attempts=2)
+                        tree = str(info.get("tree") or "")
+                        try:
+                            from dm_heuristics import (
+                                _tree_editable_center,
+                                _tree_id_center,
+                                _tree_node_center,
+                            )
+                        except ImportError:
+                            from backend.dm_heuristics import (  # type: ignore
+                                _tree_editable_center,
+                                _tree_id_center,
+                                _tree_node_center,
+                            )
+                        c = (
+                            _tree_editable_center(tree)
+                            or _tree_id_center(
+                                tree,
+                                "com.whatsapp:id/search_input",
+                                "com.whatsapp:id/search_bar_inner_layout",
+                                "com.whatsapp:id/entry",
+                                "com.whatsapp:id/search_src_text",
+                                "id/search_input",
+                                "id/search_bar_inner_layout",
+                                "id/entry",
+                                "id/search_src_text",
+                            )
+                            or _tree_node_center(
+                                tree,
+                                "Ask Meta AI or Search",
+                                "Search",
+                                "Type a message",
+                                "Message",
+                            )
+                        )
+                        if not c:
+                            raise
+                        call_device(
+                            device_id,
+                            "tap",
+                            {"x": int(c[0]), "y": int(c[1])},
+                            timeout_s=12,
+                        )
+                        time.sleep(0.45)
+                        action["_refocus_attempt"] = attempt + 1
+                        action["_refocus_xy"] = [int(c[0]), int(c[1])]
+                        logger.info(
+                            "input_text refocus attempt=%s xy=%s after %s",
+                            attempt + 1,
+                            c,
+                            te,
+                        )
+                    except Exception:
+                        raise te from te
+            if last_err is not None:
+                raise last_err
+        finally:
+            # Yubo: put HoneyBoard back immediately so a later FB/Tagged
+            # job (or send step) never types under Portal IME.
+            if yubo:
+                _restore_user_ime(device_id, call_device, action)
         if isinstance(raw, dict):
             if isinstance(raw.get("timing"), dict):
                 action["_timing"] = raw["timing"]
@@ -5105,15 +5156,15 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
             logger.warning("job-start back-to-root failed: %s", e)
             state["job_start_root_done"] = True
 
-    # Own keyboard: switch to Mobilerun IME once per messaging job (restore on done)
+    # Yubo-only soft IME probe at job start. Never ensure_ime for Facebook /
+    # Tagged / etc. — Portal IME breaks FB Dating on Mac's phone. Hard ensure
+    # still runs immediately before each Yubo input_text.
     try:
         from dm_heuristics import detect_dm_app
     except ImportError:
         from backend.dm_heuristics import detect_dm_app  # type: ignore
-    if detect_dm_app(instruction) and not state.get("ime_ensured"):
-        # Do not hard-require ensure_ime. Old APKs ignore the command (timeout);
-        # phones without Mobilerun Keyboard selected still type via a11y SET_TEXT.
-        # Ultra-short probe only — never burn reconnect/idle on a missing IME.
+    is_yubo_job = _instruction_is_yubo(instruction)
+    if is_yubo_job and not state.get("ime_ensured"):
         try:
             ime_res = call_device(device_id, "ensure_ime", {}, timeout_s=3)
             state["ime_status"] = (
@@ -5123,13 +5174,24 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
             history.append(f"ensure_ime selected={selected}")
             state["history"] = history[-40:]
             state["last_progress_at"] = now
+            state["ime_ensured"] = True
+            state["ime_restored"] = False
         except Exception as e:
-            logger.warning("ensure_ime skipped (a11y SET_TEXT fallback): %s", e)
+            logger.warning("Yubo ensure_ime skipped (will retry on type): %s", e)
             history.append(f"ensure_ime skipped: {e}")
             state["history"] = history[-40:]
             state["last_progress_at"] = now
             state["offline_streak"] = 0
-        state["ime_ensured"] = True  # never retry — typing falls back itself
+    elif detect_dm_app(instruction) and not is_yubo_job:
+        # Clear a leftover Portal IME before FB/Tagged/etc type via a11y.
+        if not state.get("non_yubo_ime_cleared"):
+            try:
+                _restore_user_ime(device_id, call_device)
+                history.append("restore_ime before non-Yubo job")
+                state["history"] = history[-40:]
+            except Exception as e:
+                logger.warning("pre-job restore_ime skipped: %s", e)
+            state["non_yubo_ime_cleared"] = True
     # Absolute wall-clock cap
     if now - created > TASK_TIMEOUT_S:
         job["status"] = "failed"

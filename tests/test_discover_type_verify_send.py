@@ -301,8 +301,8 @@ def test_executor_passes_humanize_false_for_discover_paste(monkeypatch):
 
     def fake_call_device(device_id, command, params=None, timeout_s=25.0, **kw):
         calls.append((command, dict(params or {})))
-        if command == "ensure_ime":
-            return {"ok": True, "selected": True}
+        if command == "restore_ime":
+            return {"ok": True, "restored": True}
         if command in ("ui_tree", "get_ui_tree"):
             return {"ok": True, "tree": "", "package": "co.yellw.yellowapp"}
         return {"ok": True, "via": "a11y", "acked": True}
@@ -336,8 +336,8 @@ def test_executor_defaults_humanize_true(monkeypatch):
 
     def fake_call_device(device_id, command, params=None, timeout_s=25.0, **kw):
         calls.append((command, dict(params or {})))
-        if command == "ensure_ime":
-            return {"ok": True, "selected": True}
+        if command == "restore_ime":
+            return {"ok": True, "restored": True}
         if command in ("ui_tree", "get_ui_tree"):
             return {"ok": True, "tree": "", "package": "co.yellw.yellowapp"}
         return {"ok": True, "via": "ime", "acked": True}
@@ -365,8 +365,8 @@ def test_executor_taps_planner_xy_before_type(monkeypatch):
 
     def fake_call_device(device_id, command, params=None, timeout_s=25.0, **kw):
         calls.append((command, dict(params or {})))
-        if command == "ensure_ime":
-            return {"ok": True, "selected": True}
+        if command == "restore_ime":
+            return {"ok": True, "restored": True}
         if command in ("ui_tree", "get_ui_tree"):
             return {"ok": True, "tree": "", "package": "com.facebook.katana"}
         return {"ok": True, "via": "a11y", "acked": True}
@@ -389,6 +389,8 @@ def test_executor_taps_planner_xy_before_type(monkeypatch):
     taps = [c for c in calls if c[0] == "tap"]
     typed = [c for c in calls if c[0] == "input_text"]
     assert taps and taps[0][1]["x"] == 466 and taps[0][1]["y"] == 1334
-    assert cmds.index("ensure_ime") < cmds.index("input_text")
+    # Non-Yubo: restore user IME before type; never force Portal IME.
+    assert "ensure_ime" not in cmds
+    assert cmds.index("restore_ime") < cmds.index("input_text")
     assert typed
     assert "Typed" in out
