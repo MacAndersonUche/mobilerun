@@ -17,7 +17,10 @@ Per card:
 Coordinates (S21+ 1080x2400):
   "Send a message" pill (260, 2000) — 19 Nov map, text node used when present.
   Direct tile (855, 656); selected Direct text [729,515][875,572] — 22 Nov dump.
-  Up arrow (986, 1335) — right of the composer, 22 Nov + 24 Nov dumps.
+  Up arrow — resolve from a11y tree (rightmost clickable in the Direct
+  EditText row); EditText-relative (mid-y, screen_w-80) if missing; fixed
+  (986, 1335) only as last resort. HoneyBoard-up ~y1335; Portal IME (no
+  OSK) sits the row at the bottom ~y2150–2200 (Mac 22:18 photo).
   Like swipe 250,1000 → 1050,1050 — 19 Nov map.
   Deck tab (140, 2194) — 19 Nov map.
   Sent = the sheet closes back to the deck after the up arrow (19 Nov map,
@@ -70,9 +73,9 @@ PLANNER = "yubo_card_fixed_first_contact_no_llm_handoff"
 PKG = "co.yellw.yellowapp"
 SEND_PILL_XY = (260, 2000)
 DIRECT_XY = (855, 656)
-# 00:41 good run task_dab6f415fef4c7b5: yubo_card_send taps
-# (978,1338) (986,1342) (992,1334) (985,1327) (980,1341) (990,1332)
-# (992,1342) (993,1328) — unlabeled View right of the Direct EditText.
+# Last-resort only when the tree has no EditText. Prefer live arrow /
+# EditText-relative via _send_right_of_composer (HoneyBoard ~1335 or
+# Portal IME bottom). 00:41 task_dab6f415 taps were ~978–993,1327–1342.
 SEND_XY = (986, 1335)
 DECK_TAB_XY = (140, 2194)
 YUBUCKS_XY = (840, 158)

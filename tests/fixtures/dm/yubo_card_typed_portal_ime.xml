@@ -1,0 +1,24 @@
+<!-- Portal IME active, no on-screen keyboard (Mac 22:18 UK photo, SM-G996B).
+     Composer row sits at the very bottom above the nav bar (~y2150–2200);
+     blue up-arrow is far right. Blast / Super Blast / Direct stay mid-screen.
+     Quick replies (Hey, Hi, …) sit just above the composer. -->
+<hierarchy windows="1" nodes="18" partial="false" empty="false" mode="compact" packages="co.yellw.yellowapp">
+<w id="active" t="active" p="co.yellw.yellowapp" f="1">
+ <n cls="View" c="1" xy="540,1237" b="42,222,1038,2253"/>
+ <n cls="View" c="1" xy="225,678" b="107,531,343,825"/>
+ <n t="Blast" cls="TextView" xy="170,570" b="124,548,217,593"/>
+ <n cls="View" c="1" xy="540,678" b="422,531,658,825"/>
+ <n t="Super Blast" cls="TextView" xy="540,570" b="439,548,641,593"/>
+ <n cls="View" c="1" xy="855,678" b="708,494,1002,862"/>
+ <n t="Direct" cls="TextView" xy="802,543" b="729,515,875,572"/>
+ <n t="Hey" cls="TextView" xy="125,2080" b="84,2053,166,2107"/>
+ <n t="Hi" cls="TextView" xy="582,2080" b="560,2053,604,2107"/>
+ <n t="hey how are you" cls="EditText" c="1" e="1" f="1" xy="466,2175" b="42,2112,891,2238"/>
+ <n t="Send a message" cls="TextView" xy="250,2175" b="84,2148,417,2202"/>
+ <n cls="Button" c="1" xy="632,2175" b="585,2112,680,2238"/>
+ <n cls="Button" c="1" xy="727,2175" b="680,2112,775,2238"/>
+ <n cls="Button" c="1" xy="838,2175" b="775,2112,901,2238"/>
+ <n cls="View" c="1" xy="1000,2175" b="923,2112,1077,2238"/>
+ <n cls="Button" c="1" xy="75,150" b="12,87,138,213"/>
+</w>
+</hierarchy>

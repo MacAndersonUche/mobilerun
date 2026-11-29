@@ -167,49 +167,89 @@ def _composer(tree: str) -> Optional[Tuple[int, int]]:
     return None
 
 
-def _send_right_of_composer(tree: str) -> Optional[Tuple[int, int]]:
-    """Purple up-arrow just to the right of the composer, level with it.
+_SEND_ROW_SKIP = {
+    "blast",
+    "super blast",
+    "direct",
+    "infinity",
+    "hypersurge",
+    "hey",
+    "hi",
+    "send a message",
+}
 
-    27 Nov prod: a Samsung Keyboard key at ~(1013, 1469) also sits to the
-    right and slightly below the box. The old scan took the last matching
-    node, so Direct sends missed the arrow (y~1335) and the text stayed
-    in the box.
+
+def _send_right_of_composer(tree: str) -> Optional[Tuple[int, int]]:
+    """Purple up-arrow just to the right of the Direct composer, same row.
+
+    Layouts on SM-G996B 1080x2400:
+      - HoneyBoard OSK up: composer ~y1335 (00:41 task_dab6f415)
+      - Portal IME (no OSK): composer at bottom ~y2150–2200 (Mac 22:18 photo)
+
+    Priority:
+      1. Rightmost clickable in the EditText row (right of '+'), center
+      2. EditText mid-y, x ≈ screen_w − 80
+      3. Caller falls back to fixed SEND_XY / DIRECT_SEND_XY
+
+    Never returns Blast / Super Blast tile centres (mid-screen).
     """
+    nodes = _parse_compact_nodes(tree)
     edit = None
-    for n in _parse_compact_nodes(tree):
+    for n in nodes:
         if n.get("editable"):
             edit = n
     if not edit:
         return None
     ex2 = edit.get("x2")
     ey1, ey2 = edit.get("y1"), edit.get("y2")
-    if ex2 is None or ey1 is None or ey2 is None:
-        return SEND_XY
-    mid_y = (int(ey1) + int(ey2)) / 2
-    best = None
-    best_score = None
-    for n in _parse_compact_nodes(tree):
-        if n.get("editable"):
-            continue
-        x1, y1, x2, y2 = n.get("x1"), n.get("y1"), n.get("x2"), n.get("y2")
-        if None in (x1, y1, x2, y2):
-            continue
-        if int(x1) < int(ex2) - 20:
-            continue
-        # Must overlap the composer vertically. A keyboard key just
-        # below the box (y≈1465 on the S21+) is not the arrow.
-        if int(y2) < int(ey1) or int(y1) > int(ey2):
-            continue
-        w = int(x2) - int(x1)
-        h = int(y2) - int(y1)
-        if w > 250 or h > 250:
-            continue
-        cx, cy = int(n["x"]), int(n["y"])
-        score = abs(cy - mid_y)
-        if best_score is None or score < best_score:
-            best_score = score
-            best = (cx, cy)
-    return best
+    mid_y: Optional[float] = None
+    if ey1 is not None and ey2 is not None:
+        mid_y = (int(ey1) + int(ey2)) / 2.0
+    elif edit.get("y") is not None:
+        mid_y = float(edit["y"])
+
+    best: Optional[Tuple[int, int]] = None
+    best_key: Optional[Tuple[int, float]] = None  # (cx, -|cy-mid|)
+    if ex2 is not None and ey1 is not None and ey2 is not None and mid_y is not None:
+        for n in nodes:
+            if n.get("editable") or not n.get("clickable"):
+                continue
+            lab = (n.get("text") or n.get("label") or "").strip().lower()
+            if lab in _SEND_ROW_SKIP or "blast" in lab:
+                continue
+            x1, y1, x2, y2 = n.get("x1"), n.get("y1"), n.get("x2"), n.get("y2")
+            if None in (x1, y1, x2, y2):
+                continue
+            # Must start at/after the EditText's right edge (row icons + arrow).
+            if int(x1) < int(ex2) - 20:
+                continue
+            # Same row as the composer — not a keyboard key below it
+            # (HoneyBoard key ~(1013,1469) sits just under y≈1397).
+            if int(y2) < int(ey1) or int(y1) > int(ey2):
+                continue
+            w = int(x2) - int(x1)
+            h = int(y2) - int(y1)
+            if w > 250 or h > 250 or w < 20 or h < 20:
+                continue
+            cx, cy = int(n["x"]), int(n["y"])
+            # Rightmost wins; closer mid-y breaks ties.
+            key = (cx, -abs(cy - mid_y))
+            if best_key is None or key > best_key:
+                best_key = key
+                best = (cx, cy)
+        if best is not None:
+            return best
+
+    # No unlabeled arrow View in the dump — tap relative to the EditText.
+    if mid_y is not None:
+        try:
+            from dm_heuristics import _infer_screen_wh
+        except ImportError:  # pragma: no cover
+            from backend.dm_heuristics import _infer_screen_wh  # type: ignore
+
+        sw, _sh = _infer_screen_wh(tree)
+        return (max(80, int(sw) - 80), int(round(mid_y)))
+    return None
 
 
 def _first_new_friend(tree: str) -> Optional[Tuple[int, int]]:

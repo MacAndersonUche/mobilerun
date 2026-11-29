@@ -79,11 +79,21 @@ def test_sparse_direct_send_retry_allowed():
     assert out.get("_tap_firewall") == "yubo_send_zone"
 
 
-def test_keyboard_band_still_unresolved_without_zone():
-    """Clamp keeps sends out of y≈2202; zone must not green-light keyboard."""
-    out = guard_tap_action(_send_act(990, 2202), _SPARSE_DIRECT, dry_run=False)
-    assert out.get("action") == "fail"
-    assert out.get("_soft_recover") is True
+def test_portal_ime_bottom_send_zone_allowed():
+    """Portal IME (no OSK): composer/arrow at bottom ~y2150–2200 must send."""
+    out = guard_tap_action(_send_act(1000, 2175), _SPARSE_DIRECT, dry_run=False)
+    assert out.get("action") == "tap", out
+    assert out.get("_tap_firewall") == "yubo_send_zone"
+    assert out.get("_soft_recover") is not True
+
+
+def test_mid_sheet_blast_coords_not_in_send_zone():
+    """Blast / Super Blast tiles (~y570) must never ride the send-zone bypass."""
+    out = guard_tap_action(_send_act(540, 570), _SPARSE_DIRECT, dry_run=False)
+    assert out.get("_tap_firewall") != "yubo_send_zone"
+    # Mid-y between bands (neither keyboard-up nor Portal bottom) also refused.
+    out2 = guard_tap_action(_send_act(990, 1700), _SPARSE_DIRECT, dry_run=False)
+    assert out2.get("_tap_firewall") != "yubo_send_zone"
 
 
 def test_typed_fixture_send_still_ok():
@@ -95,6 +105,14 @@ def test_typed_fixture_send_still_ok():
 def test_send_finder_picks_rightmost_in_composer_row():
     xy = _send_right_of_composer(TYPED)
     assert xy == SEND_XY, xy
+
+
+def test_send_finder_portal_ime_bottom_arrow():
+    portal = (
+        Path(__file__).parent / "fixtures" / "dm" / "yubo_card_typed_portal_ime.xml"
+    ).read_text(encoding="utf-8")
+    xy = _send_right_of_composer(portal)
+    assert xy == (1000, 2175), xy
 
 
 def test_unrelated_tap_not_allowed_via_yubo_zone():
