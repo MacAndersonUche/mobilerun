@@ -184,9 +184,18 @@ export function formatAppStatusLine(
     soft === 'allowance exhausted' ||
     /\bmessages?\b/i.test(reason) ||
     Boolean(sentBits);
+  // Prefer message/finished ratios from the job reason over inventing
+  // msgs/scheduleTarget (item.count can be a daily cap, not the run total).
+  // Do not treat a likes-only "0/4 likes" ratio as messages.
+  const finishedMsgRatio =
+    /\b(?:finished|sent|done|completed)\s+\d+\s*\/\s*\d+/i.test(reason) ||
+    /\bmessages?\b/i.test(reason)
+      ? extractCountRatio(reason)
+      : null;
   const msgRatio =
     parseMsgRatio(reason) ||
     (sentBits && sentBits[2] ? `${sentBits[1]}/${sentBits[2]}` : null) ||
+    finishedMsgRatio ||
     (opts?.target != null && opts.target > 0 && wantsMessages
       ? `${msgs}/${opts.target}`
       : null);
@@ -218,7 +227,7 @@ export function formatAppStatusLine(
       if (soft) bits.push(soft);
       if (bits.length) return `${label} ${bits.join(', ')}`;
     }
-    let ratio = msgRatio || extractCountRatio(reason);
+    let ratio = extractCountRatio(reason) || msgRatio;
     if (!ratio && opts?.target != null && opts.target > 0) {
       const alone = reason.match(/\b(?:sent|swiped|finished|done)\s+(\d+)\b/i);
       if (alone) ratio = `${alone[1]}/${opts.target}`;

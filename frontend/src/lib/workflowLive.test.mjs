@@ -64,6 +64,20 @@ assert.equal(
   ),
   'Facebook 5/5 done'
 );
+// e2e fixture: reason has finished 10/10 but item.count (target) is 5
+assert.equal(
+  formatAppStatusLine(
+    {
+      label: 'Facebook',
+      status: 'completed',
+      reason:
+        'Facebook Dating first-contact finished 10/10 (daily cap 50) (facebook_dating_fixed_first_contact_no_llm_handoff) · p50=2286ms p95=3219ms',
+      progress: { swipes: 0, messages_sent: 10, failed: 0 },
+    },
+    { target: 5 }
+  ),
+  'Facebook 10/10 done'
+);
 
 assert.equal(
   formatAppStatusLine(
