@@ -177,6 +177,38 @@ def test_text_still_in_box_retries_once_then_moves_on():
     assert st["yubo_card"]["skipped_n"] == 1
 
 
+def test_focus_miss_refund_refocuses_then_skips_after_focus_budget():
+    """Prod task_f922f155f0a3bf9a: focus-miss must not burn typed_n into skip."""
+    st: dict = {}
+    a = _p(DECK, st)
+    assert a["fastpath_step"] == "yubo_card_open_send"
+    a = _p(DIRECT, st)
+    if a["fastpath_step"] == "yubo_card_select_direct":
+        a = _p(DIRECT, st)
+    assert a["fastpath_step"] == "yubo_card_focus_composer"
+    a = _p(DIRECT, st)
+    assert a["fastpath_step"] == "yubo_card_type"
+    assert st["yubo_card"]["typed_n"] == 1
+    # Simulate execute_action focus miss: refund typed_n, clear focused.
+    ca._reset_compose_focus_after_type_error(
+        st, "input_text failed - focus a text field"
+    )
+    assert st["yubo_card"]["typed_n"] == 0
+    assert st["yubo_card"]["composer_focused"] is False
+    a = _p(DIRECT, st)
+    assert a["fastpath_step"] == "yubo_card_focus_composer"
+    a = _p(DIRECT, st)
+    assert a["fastpath_step"] == "yubo_card_type"
+    ca._reset_compose_focus_after_type_error(
+        st, "input_text failed - focus a text field"
+    )
+    # focus_tries already at 2; next focus attempt exceeds budget → skip once.
+    a = _p(DIRECT, st)
+    assert a["fastpath_step"] == "yubo_card_skip_current"
+    assert st["yubo_card"]["skipped_n"] == 1
+    assert st["yubo_card"]["sent"] == 0
+
+
 def test_chats_screen_goes_to_deck_tab_not_conversations():
     a = _p(CHATS, {})
     assert a["fastpath_step"] == "yubo_card_deck_tab" and _xy(a) == DECK_TAB_XY

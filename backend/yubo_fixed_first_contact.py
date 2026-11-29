@@ -526,7 +526,7 @@ def plan_yubo_fixed_first_contact(
                 )
             bulk["type_tries"] = tries + 1
             bulk["typed"] = True
-            bulk["focus_tries"] = 0
+            # Keep focus_tries across focus-miss type errors (see yubo cards).
             st["bulk_message_new"] = bulk
             return _fp(
                 {

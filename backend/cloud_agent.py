@@ -4623,11 +4623,17 @@ def execute_action(device_id: str, action: Dict[str, Any]) -> str:
         text = str(action.get("text") or "")
 
         def _resolve_composer_xy() -> Optional[tuple]:
-            """Live EditText center from a fresh tree; fall back to action x,y.
+            """Prefer planner composer xy (#138 working path), else live EditText.
 
-            Prod task_32e93b45c713cba5: planner xy + focused=True still left
-            input_text failing — re-find e=1 / EditText each attempt.
+            Prod task_f922f155f0a3bf9a (post-#140): resolving live tree first
+            and falling back to the 'Send a message' label tapped the sheet
+            chrome instead of the Direct EditText, so every input_text failed
+            with focus miss and skip-once burned every card. Planner x,y comes
+            from editable nodes only — use that first; never tap sheet labels.
             """
+            fx, fy = action.get("x"), action.get("y")
+            if fx is not None and fy is not None:
+                return (int(fx), int(fy))
             try:
                 from dm_heuristics import (
                     _tree_editable_center,
@@ -4650,7 +4656,6 @@ def execute_action(device_id: str, action: Dict[str, Any]) -> str:
                 _tree_editable_center(tree)
                 or _tree_node_center(
                     tree,
-                    "Send a message",
                     "Aa",
                     "Type a message",
                     "Message",
@@ -4666,9 +4671,6 @@ def execute_action(device_id: str, action: Dict[str, Any]) -> str:
             )
             if c:
                 return (int(c[0]), int(c[1]))
-            fx, fy = action.get("x"), action.get("y")
-            if fx is not None and fy is not None:
-                return (int(fx), int(fy))
             return None
 
         def _tap_composer_focus(*, tag: str) -> bool:
@@ -6969,8 +6971,9 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
                     err[:160],
                 )
                 # Yubo: tree said focused but input_text still failed
-                # (task_32e93b45c713cba5 card 4). Force a composer re-tap
-                # next tick and do not burn a typed_n attempt on focus miss.
+                # (task_32e93b45c713cba5 card 4 / task_f922f155f0a3bf9a).
+                # Force a composer re-tap next tick and refund typed_n so
+                # focus misses do not trip skip-once before a real type.
                 _reset_compose_focus_after_type_error(state, err_l)
             if not _dating_fixed_no_llm(job, instruction, action, state):
                 state["_bulk_llm_handoff"] = True
@@ -7664,7 +7667,13 @@ def _blind_type_unreachable(action: Dict[str, Any], err_l: str) -> bool:
 
 
 def _reset_compose_focus_after_type_error(state: Dict[str, Any], err_l: str) -> None:
-    """Force a fresh composer tap next tick without refunding the type budget."""
+    """Force a fresh composer tap next tick; do not burn type budget on focus miss.
+
+    Prod task_f922f155f0a3bf9a: after #140 stopped refunding typed_n, two
+    focus-miss type errors hit typed_n>=2 and skip-once abandoned every
+    card with zero Typed steps. Refund only on focus/input_text misses so
+    genuine empty-box / send failures still skip once and move on.
+    """
     if "focus a text field" not in err_l and "input_text failed" not in err_l:
         return
     for key in ("yubo_card", "bulk_message_new"):
@@ -7673,6 +7682,12 @@ def _reset_compose_focus_after_type_error(state: Dict[str, Any], err_l: str) -> 
             continue
         blob["composer_focused"] = False
         blob["typed"] = False
+        n = int(blob.get("typed_n") or blob.get("type_tries") or 0)
+        if n > 0:
+            if "typed_n" in blob:
+                blob["typed_n"] = n - 1
+            if "type_tries" in blob:
+                blob["type_tries"] = max(0, int(blob.get("type_tries") or 0) - 1)
         state[key] = blob
 
 
