@@ -16,9 +16,75 @@ One job, ``hily_fixed_run`` planner, never Crush / paid.
 
 from __future__ import annotations
 
+import copy
 import secrets
 import time
 from typing import Any, Dict, List, Optional, Tuple
+
+
+def attach_saved_opener_library(
+    job: Dict[str, Any],
+    *,
+    user_id: Optional[str] = None,
+    opener_library: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Stamp Mac's saved dating_openers onto the job + state (no file defaults).
+
+    Used by Run now, workflow queue, and next_job_after chaining so every
+    dating_run job carries the portal library before any planner tick.
+    """
+    uid = (
+        (user_id or "").strip()
+        or str(job.get("user_id") or "").strip()
+        or str(job.get("owner") or "").strip()
+    )
+    lib = opener_library if isinstance(opener_library, dict) else None
+    if lib is None and uid:
+        try:
+            try:
+                from backend.storage import get_user_setting  # type: ignore
+            except ImportError:  # pragma: no cover
+                from storage import get_user_setting
+
+            raw = get_user_setting(uid, "dating_openers")
+            if isinstance(raw, dict) and isinstance(raw.get("templates"), list):
+                lib = raw
+        except Exception:
+            lib = None
+
+    st = job.setdefault("state", {})
+    if not isinstance(st, dict):
+        st = {}
+        job["state"] = st
+
+    enabled = []
+    if isinstance(lib, dict):
+        for t in lib.get("templates") or []:
+            if (
+                isinstance(t, dict)
+                and t.get("enabled", True)
+                and str(t.get("text") or "").strip()
+            ):
+                enabled.append(t)
+
+    if enabled:
+        stamped = copy.deepcopy(lib)
+        job["opener_library"] = stamped
+        st["opener_library"] = copy.deepcopy(stamped)
+        st.pop("no_saved_templates", None)
+        st.pop("messaging_skip_reason", None)
+    else:
+        empty = {
+            "version": 1,
+            "opener_mode": "templates",
+            "templates": [],
+        }
+        job["opener_library"] = empty
+        st["opener_library"] = copy.deepcopy(empty)
+        st["no_saved_templates"] = True
+        st["messaging_skip_reason"] = "no saved templates"
+    return job
+
 
 DEFAULT_COUNT = 5
 
@@ -312,6 +378,9 @@ def build_job(
     counts: Optional[Dict[str, int]] = None,
     modes: Optional[Dict[str, str]] = None,
     like_caps: Optional[Dict[str, int]] = None,
+    user_id: Optional[str] = None,
+    owner: Optional[str] = None,
+    opener_library: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Agent job for ``queue[0]``; the rest of the queue runs after it ends."""
     pkg = queue[0]
@@ -355,7 +424,8 @@ def build_job(
         wall_s = min(3600, 120 + 10 * likes + 60 * msgs)
     now = int(time.time())
     job_id = f"task_{secrets.token_hex(8)}"
-    return {
+    uid = (user_id or owner or "").strip() or None
+    job: Dict[str, Any] = {
         "job_id": job_id,
         "kind": "agent",
         "mode": "dating",
@@ -391,6 +461,11 @@ def build_job(
         "ttl": now + 86400,
         "result": "Queued for cloud agent",
     }
+    if uid:
+        job["user_id"] = uid
+        job["owner"] = (owner or user_id or uid).strip()
+    attach_saved_opener_library(job, user_id=uid, opener_library=opener_library)
+    return job
 
 
 def next_job_after(job: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -402,6 +477,13 @@ def next_job_after(job: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     queue = [q for q in (job.get("run_queue") or []) if _known(q)]
     if not queue:
         return None
+    uid = str(job.get("user_id") or job.get("owner") or "").strip() or None
+    # Prefer the parent's stamped library (preserves rotation); else reload
+    # from settings via build_job/attach when user_id is known.
+    prev_lib = job.get("opener_library")
+    if not isinstance(prev_lib, dict):
+        st = job.get("state") if isinstance(job.get("state"), dict) else {}
+        prev_lib = st.get("opener_library") if isinstance(st, dict) else None
     nxt = build_job(
         device_id=str(job.get("device_id") or ""),
         queue=queue,
@@ -418,10 +500,10 @@ def next_job_after(job: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             if isinstance(job.get("run_like_caps"), dict)
             else None
         ),
+        user_id=uid,
+        owner=str(job.get("owner") or uid or "").strip() or None,
+        opener_library=prev_lib if isinstance(prev_lib, dict) else None,
     )
-    if job.get("user_id"):
-        nxt["user_id"] = job.get("user_id")
-        nxt["owner"] = job.get("owner") or job.get("user_id")
     # Workflow session metadata (config/status layer) must follow the chain
     # so the portal can show live step X of N across apps.
     for key in (

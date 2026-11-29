@@ -574,6 +574,12 @@ def test_normalize_job_outcome_hily_from_result_text_alone():
 def test_next_job_after_keeps_workflow_session():
     from backend.dating_run import next_job_after
 
+    lib = {
+        "version": 1,
+        "templates": [
+            {"id": "m1", "text": "mac workflow line", "bucket": "any", "enabled": True}
+        ],
+    }
     job = {
         "dating_run": True,
         "status": "completed",
@@ -587,6 +593,10 @@ def test_next_job_after_keeps_workflow_session():
         "run_count": 0,
         "run_counts": {"com.badoo.mobile": 5},
         "dry_run": False,
+        "user_id": "mac@example.com",
+        "owner": "mac@example.com",
+        "opener_library": lib,
+        "state": {"opener_library": lib},
     }
     nxt = next_job_after(job)
     assert nxt is not None
@@ -595,3 +605,45 @@ def test_next_job_after_keeps_workflow_session():
     assert nxt["workflow_name"] == "Free Apps"
     assert nxt["run_id"] == "wfs_abc"
     assert nxt["dating_app"] == "com.badoo.mobile"
+    assert nxt["user_id"] == "mac@example.com"
+    assert nxt["opener_library"]["templates"][0]["text"] == "mac workflow line"
+
+
+def test_queue_workflow_job_stamps_owner_and_opener_library(monkeypatch):
+    import backend.dating_schedule as ds
+    import backend.storage as storage_mod
+
+    saved = {
+        "version": 1,
+        "templates": [
+            {"id": "m1", "text": "mac schedule line", "bucket": "any", "enabled": True}
+        ],
+    }
+    monkeypatch.setattr(
+        storage_mod,
+        "get_user_setting",
+        lambda uid, name: saved if name == "dating_openers" else None,
+    )
+    put = []
+    s = {
+        "id": "wf_1",
+        "name": "Free Apps",
+        "owner": "mac@example.com",
+        "device_id": "android_x",
+        "items": [{"app": "co.hinge.app", "runs": 1, "count": 3}],
+        "run_mode": "manual",
+        "enabled": True,
+    }
+    res = ds.queue_workflow_job(
+        s,
+        put_job=put.append,
+        recent_jobs=lambda: [],
+        reachable=lambda _d: True,
+    )
+    assert res.get("result") == "queued"
+    assert len(put) == 1
+    job = put[0]
+    assert job["user_id"] == "mac@example.com"
+    assert job["owner"] == "mac@example.com"
+    assert job["opener_library"]["templates"][0]["text"] == "mac schedule line"
+    assert job["state"]["opener_library"]["templates"][0]["text"] == "mac schedule line"

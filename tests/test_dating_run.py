@@ -87,12 +87,17 @@ def client(monkeypatch):
     from backend import main as main_mod
 
     jobs: Dict[str, Dict[str, Any]] = {}
+    settings: Dict[tuple, Any] = {}
     storage = types.ModuleType("storage")
     storage.put_job = lambda j: jobs.__setitem__(j["job_id"], dict(j))
     storage.get_job = lambda jid: jobs.get(jid)
     storage.list_recent_jobs = lambda limit=40: sorted(
         jobs.values(), key=lambda j: -int(j.get("created_at") or 0)
     )[:limit]
+    storage.get_user_setting = lambda uid, name: settings.get((uid, name))
+    storage.save_user_setting = lambda uid, name, data: settings.__setitem__(
+        (uid, name), data
+    )
     monkeypatch.setitem(sys.modules, "storage", storage)
     monkeypatch.setitem(sys.modules, "backend.storage", storage)
     push = types.ModuleType("device_push")
@@ -117,7 +122,7 @@ def test_start_single_app_creates_agent_job(client):
         "/api/dating/start",
         json={
             "device_id": "phone1",
-            "dry_run": True,
+            "dry_run": True,  # ignored — Dating Start is always live
             "apps": ["com.hily.app"],
             "count": 9,
         },
@@ -126,7 +131,9 @@ def test_start_single_app_creates_agent_job(client):
     job = r.json()["job"]
     assert job["kind"] == "agent"
     assert job["instruction"] == "fixed hily message 5 likes 30"
-    assert job["dry_run"] is True
+    assert job["dry_run"] is False
+    assert job.get("user_id")
+    assert "opener_library" in job
     assert client.kicked == [job["job_id"]]
     st = client.get("/api/dating/status").json()
     assert st["job_id"] == job["job_id"]
@@ -270,3 +277,86 @@ def test_hily_like_step_never_messages_or_crush():
             assert (act["x"], act["y"]) != (540, 1959)  # never Crush
     taps = [a for a in seen if a.get("action") == "tap"]
     assert any((a["x"], a["y"]) == (750, 1959) for a in taps)
+
+
+def test_build_job_attaches_saved_opener_library(monkeypatch):
+    import backend.storage as storage_mod
+
+    saved = {
+        "version": 1,
+        "opener_mode": "templates",
+        "templates": [
+            {
+                "id": "m1",
+                "text": "mac saved line one",
+                "bucket": "any",
+                "enabled": True,
+            },
+            {
+                "id": "m2",
+                "text": "mac saved line two",
+                "bucket": "evening",
+                "enabled": True,
+            },
+        ],
+    }
+
+    def fake_get(uid, name):
+        assert uid == "mac@example.com"
+        assert name == "dating_openers"
+        return saved
+
+    monkeypatch.setattr(storage_mod, "get_user_setting", fake_get)
+    job = dating_run.build_job(
+        device_id="d1",
+        queue=["co.hinge.app"],
+        count=3,
+        dry_run=True,
+        user_id="mac@example.com",
+        owner="mac@example.com",
+    )
+    assert job["user_id"] == "mac@example.com"
+    assert job["opener_library"]["templates"][0]["text"] == "mac saved line one"
+    assert (
+        job["state"]["opener_library"]["templates"][0]["text"] == "mac saved line one"
+    )
+    assert not job["state"].get("no_saved_templates")
+
+
+def test_build_job_marks_missing_saved_library(monkeypatch):
+    import backend.storage as storage_mod
+
+    monkeypatch.setattr(storage_mod, "get_user_setting", lambda *_a, **_k: None)
+    job = dating_run.build_job(
+        device_id="d1",
+        queue=["co.hinge.app"],
+        count=3,
+        dry_run=True,
+        user_id="mac@example.com",
+    )
+    assert job["opener_library"]["templates"] == []
+    assert job["state"]["no_saved_templates"] is True
+    assert job["state"]["messaging_skip_reason"] == "no saved templates"
+
+
+def test_next_job_after_copies_opener_library():
+    lib = {
+        "version": 1,
+        "templates": [
+            {"id": "a", "text": "hello from mac", "bucket": "any", "enabled": True}
+        ],
+    }
+    job = dating_run.build_job(
+        device_id="d1",
+        queue=["co.hinge.app", "com.hily.app"],
+        count=3,
+        dry_run=True,
+        user_id="mac@example.com",
+        opener_library=lib,
+    )
+    job["status"] = "completed"
+    nxt = dating_run.next_job_after(job)
+    assert nxt is not None
+    assert nxt["user_id"] == "mac@example.com"
+    assert nxt["opener_library"]["templates"][0]["text"] == "hello from mac"
+    assert nxt["state"]["opener_library"]["templates"][0]["text"] == "hello from mac"

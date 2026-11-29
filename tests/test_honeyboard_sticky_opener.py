@@ -207,15 +207,18 @@ def test_facebook_instruction_quote_no_longer_forces_bank_text():
     from backend import dating_run
     from backend.message_text_guard import allowed_message_texts, enforce_message_text
     from backend.facebook_dating_fixed_first_contact import comment_text
+    from mobilerun.dating.openers import load_default_library
 
     inst = dating_run.instruction_for("com.facebook.katana", 2)
     assert "hi miss you look beautiful" not in inst
     allowed = allowed_message_texts(inst)
     assert allowed != ["hi miss you look beautiful"]
 
+    lib = load_default_library()
     bulk: dict = {"done": 0}
-    st: dict = {"bulk_message_new": bulk}
+    st: dict = {"bulk_message_new": bulk, "opener_library": lib.to_dict()}
     picked = comment_text(inst, "", state=st, store=bulk)
+    assert picked
     assert picked == bulk["text"]
     # Same person, next step — sticky, no re-pick
     again = comment_text(inst, "", state=st, store=bulk)
@@ -226,7 +229,7 @@ def test_facebook_instruction_quote_no_longer_forces_bank_text():
     act = enforce_message_text(
         {"action": "type", "text": picked, "reason": "type FB"},
         inst,
-        job={},
+        job={"dating_run": True, "opener_library": lib.to_dict()},
         history=[],
     )
     assert act.get("action") == "type"

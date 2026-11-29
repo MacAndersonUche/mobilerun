@@ -206,8 +206,19 @@ def _compose_for_step(
         return {}
 
     raw_lib = job.get("opener_library") or state.get("opener_library")
-    lib = merge_with_defaults(raw_lib if isinstance(raw_lib, dict) else None)
-    # HARD RULE: message bodies come ONLY from the template/message bank —
+    try:
+        from mobilerun.dating.openers import library_from_saved
+    except Exception:  # pragma: no cover
+        library_from_saved = None  # type: ignore
+    if library_from_saved is not None:
+        lib = library_from_saved(raw_lib if isinstance(raw_lib, dict) else None)
+    else:
+        lib = merge_with_defaults(raw_lib if isinstance(raw_lib, dict) else None)
+    if not lib.active_templates():
+        state["messaging_skip_reason"] = "no saved templates"
+        state["no_saved_templates"] = True
+        return {}
+    # HARD RULE: message bodies come ONLY from saved templates —
     # never AI-generated or rewritten copy (navigation may still use LLM elsewhere).
     lib.opener_mode = "templates"
     package = (

@@ -147,8 +147,8 @@ def test_pick_runner_uses_library(library: OpenerLibrary):
     assert state.get("last_opener_template_id")
 
 
-def test_pick_runner_falls_back_when_library_empty():
-    # All disabled (merge_with_defaults would re-seed a truly empty list)
+def test_pick_runner_skips_when_library_empty():
+    # All disabled — saved-only pick returns "" (no MESSAGE_BANK / file defaults)
     lib = load_default_library()
     for t in lib.templates:
         t.enabled = False
@@ -159,60 +159,101 @@ def test_pick_runner_falls_back_when_library_empty():
         state=state,
         now=datetime(2026, 6, 1, 10, 0, 0),
     )
-    assert text == "hey how are you"
+    assert text == ""
+    assert state.get("messaging_skip_reason") == "no saved templates"
 
 
-def test_pick_runner_falls_back_when_unreachable():
-    with mock.patch(
-        "mobilerun.dating.openers.merge_with_defaults",
-        side_effect=RuntimeError("boom"),
-    ):
-        text = pick_runner_first_contact_text(
-            fallback_bank=("good evening beautiful",),
-            message="",
-            state={},
-        )
+def test_pick_runner_skips_when_no_library_on_state():
+    state: dict = {}
+    text = pick_runner_first_contact_text(
+        fallback_bank=("good evening beautiful",),
+        message="",
+        state=state,
+    )
+    assert text == ""
+    assert state.get("no_saved_templates") is True
+
+
+def test_pick_runner_legacy_bank_fallback_opt_in():
+    text = pick_runner_first_contact_text(
+        fallback_bank=("good evening beautiful",),
+        message="",
+        state={},
+        allow_bank_fallback=True,
+    )
     assert text == "good evening beautiful"
 
 
-def test_hinge_allowed_message_uses_library():
-    from backend.hinge_fixed_first_contact import MESSAGE_BANK, allowed_message
-
+def test_pick_runner_never_writes_file_defaults_into_state():
     state: dict = {"bulk_message_new": {"done": 0}}
+    pick_runner_first_contact_text(state=state)
+    lib = state.get("opener_library")
+    # Either absent or empty — never seeded from dating_openers.json
+    if isinstance(lib, dict):
+        assert not any(
+            t.get("enabled", True) and t.get("text")
+            for t in (lib.get("templates") or [])
+        )
+
+
+def test_hinge_allowed_message_uses_saved_library():
+    from backend.hinge_fixed_first_contact import allowed_message
+
+    lib = load_default_library()
+    state: dict = {
+        "opener_library": lib.to_dict(),
+        "bulk_message_new": {"done": 0},
+    }
     text = allowed_message("", state=state)
     assert text
-    assert (
-        text in {t.text for t in load_default_library().templates}
-        or text in MESSAGE_BANK
-    )
+    assert text in {t.text for t in lib.templates if t.enabled}
 
 
-def test_hily_allowed_message_uses_library():
-    from backend.hily_fixed_first_contact import MESSAGE_BANK, allowed_message
+def test_hily_allowed_message_uses_saved_library():
+    from backend.hily_fixed_first_contact import allowed_message
 
-    state: dict = {"bulk_message_new": {"done": 0}}
+    lib = load_default_library()
+    state: dict = {
+        "opener_library": lib.to_dict(),
+        "bulk_message_new": {"done": 0},
+    }
     text = allowed_message("", state=state)
     assert text
-    assert (
-        text in {t.text for t in load_default_library().templates}
-        or text in MESSAGE_BANK
-    )
+    assert text in {t.text for t in lib.templates if t.enabled}
 
 
-def test_yubo_allowed_message_uses_library():
-    from backend.yubo_fixed_first_contact import MESSAGE_BANK, allowed_message
+def test_yubo_allowed_message_uses_saved_library():
+    from backend.yubo_fixed_first_contact import allowed_message
 
-    state: dict = {"bulk_message_new": {"done": 0}}
+    lib = load_default_library()
+    state: dict = {
+        "opener_library": lib.to_dict(),
+        "bulk_message_new": {"done": 0},
+    }
     text = allowed_message("", state=state)
     assert text
-    assert (
-        text in {t.text for t in load_default_library().templates}
-        or text in MESSAGE_BANK
+    assert text in {t.text for t in lib.templates if t.enabled}
+
+
+def test_tagged_plan_picks_from_saved_library():
+    from backend.tagged_fixed import plan_tagged_fixed
+
+    lib = load_default_library()
+    state: dict = {"opener_library": lib.to_dict()}
+    act = plan_tagged_fixed(
+        "fixed tagged message 3",
+        "<hierarchy/>",
+        [],
+        state=state,
+        dry_run=True,
+        message="",
     )
+    assert act is not None
+    assert state.get("last_opener_template_id")
 
 
-def test_tagged_plan_picks_from_library():
-    from backend.tagged_fixed import MESSAGE_BANK, plan_tagged_fixed
+def test_tagged_plan_skips_messaging_without_saved_library():
+    from backend.tagged_fixed import plan_tagged_fixed
 
     state: dict = {}
     act = plan_tagged_fixed(
@@ -224,30 +265,42 @@ def test_tagged_plan_picks_from_library():
         message="",
     )
     assert act is not None
-    assert "opener_library" in state
-    assert state.get("last_opener_template_id")
+    assert act.get("action") == "done"
+    assert act.get("stopped_reason") == "no_saved_templates"
+    assert "no saved templates" in (act.get("reason") or "").lower()
 
 
-def test_facebook_comment_text_uses_library():
+def test_facebook_comment_text_uses_saved_library():
     from backend.facebook_dating_fixed_first_contact import (
-        MESSAGE_BANK,
         PHOTO_COMMENT_TEXT,
         comment_text,
     )
 
-    state: dict = {"bulk_message_new": {"done": 0}}
-    # Baked-in dating_run quote should rotate via library, not lock to PHOTO_COMMENT_TEXT
+    lib = load_default_library()
+    state: dict = {
+        "opener_library": lib.to_dict(),
+        "bulk_message_new": {"done": 0},
+    }
+    # Known bank quotes in old instructions are library hints, not locks
     text = comment_text(
         f'send 5 first contact messages on facebook dating "{PHOTO_COMMENT_TEXT}"',
         "",
         state=state,
     )
     assert text
-    lib_texts = {t.text for t in load_default_library().templates}
-    assert text in lib_texts or text in MESSAGE_BANK
+    assert text in {t.text for t in lib.templates if t.enabled}
     # Custom quote still wins
     custom = comment_text('send 1 "custom mac line only"', "", state={})
     assert custom == "custom mac line only"
+
+
+def test_facebook_comment_text_empty_without_saved_library():
+    from backend.facebook_dating_fixed_first_contact import comment_text
+
+    assert (
+        comment_text("send 5 first contact messages on facebook dating", "", state={})
+        == ""
+    )
 
 
 def test_compose_reply_always_uses_ai(library: OpenerLibrary):

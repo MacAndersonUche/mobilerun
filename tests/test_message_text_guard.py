@@ -197,3 +197,59 @@ def test_enforce_strips_em_dash_from_outgoing_type():
     assert out["action"] == "type"
     assert out["text"] == "hey there, how are you"
     assert not contains_em_en_dash(out["text"])
+
+
+def test_dating_job_with_saved_library_rejects_file_defaults():
+    """Guard must not auto-allow config/dating_openers.json when saved lib exists."""
+    job = {
+        "dating_run": True,
+        "dating_app": "co.hinge.app",
+        "opener_library": {
+            "templates": [
+                {
+                    "id": "m1",
+                    "text": "mac only saved line",
+                    "bucket": "any",
+                    "enabled": True,
+                }
+            ]
+        },
+        "state": {},
+    }
+    allowed = allowed_message_texts("send 5 first contact messages on hinge", job=job)
+    assert "mac only saved line" in allowed
+    # File / CORE defaults must not sneak in
+    assert "hey how are you" not in {a.lower() for a in allowed}
+    assert "hello pretty lady" not in {a.lower() for a in allowed}
+    out = enforce_message_text(
+        {
+            "action": "type",
+            "text": "hello pretty lady",
+            "reason": "Type message",
+        },
+        "send 5 first contact messages on hinge",
+        job=job,
+    )
+    assert out["action"] in ("type", "fail")
+    if out["action"] == "type":
+        assert out["text"] == "mac only saved line"
+    else:
+        assert "guard" in out["reason"].lower() or "bank" in out["reason"].lower()
+
+
+def test_dating_job_without_saved_library_rejects_unsaved_defaults():
+    job = {
+        "dating_run": True,
+        "dating_app": "com.hily.app",
+        "opener_library": {"templates": []},
+        "state": {"no_saved_templates": True},
+    }
+    allowed = allowed_message_texts("fixed hily message 5 likes 30", job=job)
+    assert "hey how are you" not in {a.lower() for a in allowed}
+    assert "hello pretty lady" not in {a.lower() for a in allowed}
+    out = enforce_message_text(
+        {"action": "type", "text": "hey how are you", "reason": "Type message"},
+        "fixed hily message 5 likes 30",
+        job=job,
+    )
+    assert out["action"] == "fail"

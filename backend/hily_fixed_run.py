@@ -351,6 +351,35 @@ def plan_hily_fixed_run(
     # Message phase: delegate to the verified Likes-sent → envelope planner
     if phase == "message":
         fc_state = hr.setdefault("fc", {})
+        try:
+            from mobilerun.dating.openers import (
+                has_enabled_saved_templates,
+                seed_child_opener_library,
+            )
+        except ImportError:  # pragma: no cover
+            from dating.openers import (  # type: ignore
+                has_enabled_saved_templates,
+                seed_child_opener_library,
+            )
+        seed_child_opener_library(st, fc_state)
+        if msgs > 0 and not has_enabled_saved_templates(fc_state):
+            hr["msg_end"] = f"sent 0/{msgs} — no saved templates"
+            hr["messages_complete"] = True
+            st["messaging_skip_reason"] = "no saved templates"
+            if extra_likes > 0 and likes < extra_likes:
+                hr["phase"] = "likes"
+                hr["recover"] = 0
+                hr.pop("_ls_finder_n", None)
+                return plan_hily_fixed_run(
+                    instruction,
+                    ui_tree,
+                    history,
+                    state=st,
+                    dry_run=dry_run,
+                    message=message,
+                )
+            hr["phase"] = "finished"
+            return _act("done", "hily_run_no_saved_templates", _finish_reason(), False)
         bulk = fc_state.setdefault("bulk_message_new", {"done": 0, "typed": False})
         bulk["_via_discover"] = False  # never Discover (Mac: Likes sent only)
         a = plan_hily_fixed_first_contact(

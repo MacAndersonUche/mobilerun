@@ -520,12 +520,22 @@ def plan_tagged_fixed(
     # rotates the library line and breaks the typed/send verify.
     text = sticky_first_contact_text(
         tg,
-        fallback_bank=MESSAGE_BANK,
+        fallback_bank=(),
         message=message,
         state=st,
         package_name=PKG,
     )
     unit = "messages" if mode == "message" else "likes"
+
+    if mode == "message" and not str(text or "").strip():
+        st["messaging_skip_reason"] = "no saved templates"
+        return _act(
+            "done",
+            "tagged_fixed_no_saved_templates",
+            f"Tagged messaging skipped — no saved templates ({done}/{target})",
+            dry_run,
+            stopped_reason="no_saved_templates",
+        )
 
     if done >= target:
         return _act(

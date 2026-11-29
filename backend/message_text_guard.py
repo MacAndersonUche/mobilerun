@@ -115,12 +115,43 @@ CORE_MESSAGE_BANK = (
 )
 
 
+def _is_dating_run_job(job: Optional[Dict[str, Any]]) -> bool:
+    if not isinstance(job, dict):
+        return False
+    return bool(
+        job.get("dating_run") or job.get("dating_app") or job.get("mode") == "dating"
+    )
+
+
+def _job_has_saved_opener_library(job: Optional[Dict[str, Any]]) -> bool:
+    """True when job/state carries at least one enabled saved opener template."""
+    if not isinstance(job, dict):
+        return False
+    state = job.get("state") if isinstance(job.get("state"), dict) else {}
+    for lib in (job.get("opener_library"), state.get("opener_library")):
+        if not isinstance(lib, dict):
+            continue
+        for tmpl in lib.get("templates") or []:
+            if (
+                isinstance(tmpl, dict)
+                and tmpl.get("enabled", True)
+                and str(tmpl.get("text") or "").strip()
+            ):
+                return True
+    return False
+
+
 def load_message_bank_texts(
     *,
     job: Optional[Dict[str, Any]] = None,
     bank_paths: Optional[Sequence[str]] = None,
 ) -> List[str]:
-    """Collect verbatim texts from opener/message banks on the job or disk."""
+    """Collect verbatim texts from opener/message banks on the job or disk.
+
+    When a dating job carries a saved ``opener_library``, only enabled
+    templates from that library are allowed — never ``config/dating_openers.json``.
+    Dating runs without a saved library get no file defaults (messaging skips).
+    """
     out: List[str] = []
     seen: Set[str] = set()
 
@@ -159,18 +190,24 @@ def load_message_bank_texts(
                         add(str(item["text"]))
 
     # Dating opener library (templates = message bank)
+    saw_lib_blob = False
     for lib in (
         job.get("opener_library"),
         state.get("opener_library"),
     ):
         if not isinstance(lib, dict):
             continue
+        saw_lib_blob = True
         for tmpl in lib.get("templates") or []:
             if isinstance(tmpl, dict) and tmpl.get("text"):
                 if tmpl.get("enabled", True):
                     add(str(tmpl["text"]))
 
-    # Disk banks
+    # Saved library present (even empty) or dating_run → never open file defaults
+    if saw_lib_blob or _is_dating_run_job(job):
+        return out
+
+    # Disk banks (legacy non-dating / SMS harness only)
     paths = list(bank_paths or [])
     env_path = (os.environ.get("MESSAGE_BANK_PATH") or "").strip()
     if env_path:
@@ -230,11 +267,15 @@ def allowed_message_texts(
             return allowed
     if user:
         allowed.append(user)
-    # r45: Mac's own first-contact bank is always allowed (the fixed Yubo /
-    # Hily planners type these; the disk opener bank does not list them).
-    for t in CORE_MESSAGE_BANK:
-        if t.lower() not in {a.lower() for a in allowed}:
-            allowed.append(t)
+    # Dating runs with a saved opener library: only those templates (+ explicit
+    # job message_text above). Never auto-allow CORE / file defaults.
+    dating = _is_dating_run_job(job)
+    has_saved = _job_has_saved_opener_library(job)
+    if not dating and not has_saved:
+        # r45 legacy non-dating: CORE bank lines remain allowed.
+        for t in CORE_MESSAGE_BANK:
+            if t.lower() not in {a.lower() for a in allowed}:
+                allowed.append(t)
     for t in load_message_bank_texts(job=job, bank_paths=bank_paths):
         if t.lower() not in {a.lower() for a in allowed}:
             allowed.append(t)
