@@ -1,13 +1,15 @@
 """Template opener library for Dating mode (first-contact only, no LLM).
 
-Slots by Europe/London local time:
-  morning   before 12:00
-  afternoon 12:00 to 17:00 (exclusive of 17:00)
-  evening   after 17:00
+Slots by Europe/London local time (shared by every runner + the guard):
+  evening   00:00–01:59 and 17:00–23:59
+  morning   02:00–11:59
+  afternoon 12:00–16:59
   any       time-neutral (always eligible with the current slot)
 
 Rules:
 - Random pick among current slot + any
+- If that pool is empty, fall back to any enabled saved template (never
+  MESSAGE_BANK / config/dating_openers.json defaults)
 - Never repeat the same template to the same match
 - Avoid the same line twice in a row within a run
 - {name} placeholder only when a real name is known; otherwise omit
@@ -59,7 +61,7 @@ class OpenerTemplate:
             id=str(data.get("id") or ""),
             text=strip_em_en_dashes(str(data.get("text") or "").strip()),
             bucket=bucket,
-            enabled=bool(data.get("enabled", True)),
+            enabled=template_is_enabled(data),
         )
 
 
@@ -186,6 +188,25 @@ def merge_with_defaults(
 NO_SAVED_TEMPLATES_REASON = "no saved templates"
 
 
+def template_is_enabled(tmpl: Any) -> bool:
+    """True unless the template is explicitly disabled (handles Dynamo quirks)."""
+    if not isinstance(tmpl, dict):
+        return bool(getattr(tmpl, "enabled", True))
+    if "enabled" not in tmpl:
+        return True
+    raw = tmpl.get("enabled")
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        return raw != 0
+    s = str(raw or "").strip().lower()
+    if s in ("", "1", "true", "yes", "on"):
+        return True
+    if s in ("0", "false", "no", "off"):
+        return False
+    return bool(raw)
+
+
 def library_from_saved(user_data: Optional[Dict[str, Any]]) -> OpenerLibrary:
     """Load ONLY the saved template list — never merge ``dating_openers.json``."""
     if isinstance(user_data, dict) and isinstance(user_data.get("templates"), list):
@@ -205,39 +226,106 @@ def has_enabled_saved_templates(state_or_lib: Optional[Any]) -> bool:
 def seed_child_opener_library(
     parent: Optional[Dict[str, Any]], child: Optional[Dict[str, Any]]
 ) -> None:
-    """Copy job-level opener_library into a nested planner state if missing."""
+    """Copy job-level opener_library into a nested planner state if missing/empty."""
     if not isinstance(parent, dict) or not isinstance(child, dict):
         return
-    if child.get("opener_library"):
+    if has_enabled_saved_templates(child):
         return
     lib = parent.get("opener_library")
-    if isinstance(lib, dict):
+    if isinstance(lib, dict) and has_enabled_saved_templates(lib):
         child["opener_library"] = deepcopy(lib)
+        child.pop("no_saved_templates", None)
+        child.pop("messaging_skip_reason", None)
+        return
     if parent.get("no_saved_templates"):
         child["no_saved_templates"] = True
     if parent.get("messaging_skip_reason"):
         child["messaging_skip_reason"] = parent.get("messaging_skip_reason")
 
 
+def ensure_saved_opener_library_on_state(
+    state: Optional[Dict[str, Any]],
+    job: Optional[Dict[str, Any]] = None,
+) -> OpenerLibrary:
+    """Make sure ``state['opener_library']`` has enabled saved templates when possible.
+
+    Resolution order: state → job.opener_library → settings via job user_id/owner.
+    Never merges file defaults.
+    """
+    st = state if isinstance(state, dict) else None
+    if st is not None and has_enabled_saved_templates(st):
+        return library_from_saved(st.get("opener_library"))
+
+    job = job if isinstance(job, dict) else {}
+    raw = (
+        job.get("opener_library")
+        if isinstance(job.get("opener_library"), dict)
+        else None
+    )
+    if has_enabled_saved_templates(raw):
+        if st is not None:
+            st["opener_library"] = deepcopy(raw)
+            st.pop("no_saved_templates", None)
+            st.pop("messaging_skip_reason", None)
+        return library_from_saved(raw)
+
+    uid = (
+        str(job.get("user_id") or "").strip()
+        or str(job.get("owner") or "").strip()
+        or (str(st.get("user_id") or "").strip() if st else "")
+    )
+    if uid:
+        try:
+            try:
+                from backend.storage import get_user_setting  # type: ignore
+            except ImportError:  # pragma: no cover
+                from storage import get_user_setting
+
+            loaded = get_user_setting(uid, "dating_openers")
+            if has_enabled_saved_templates(loaded):
+                if st is not None:
+                    st["opener_library"] = deepcopy(loaded)
+                    st.pop("no_saved_templates", None)
+                    st.pop("messaging_skip_reason", None)
+                if job is not None:
+                    job["opener_library"] = deepcopy(loaded)
+                return library_from_saved(loaded)
+        except Exception:
+            pass
+
+    if st is not None:
+        st.setdefault(
+            "opener_library",
+            {"version": 1, "opener_mode": "templates", "templates": []},
+        )
+        st["no_saved_templates"] = True
+        st["messaging_skip_reason"] = NO_SAVED_TEMPLATES_REASON
+    return OpenerLibrary(templates=[])
+
+
 def bucket_for_local_time(now: Optional[datetime] = None) -> str:
-    """Return morning | afternoon | evening for Europe/London local time."""
+    """Return morning | afternoon | evening for Europe/London local time.
+
+    00:00–01:59 evening · 02:00–11:59 morning · 12:00–16:59 afternoon ·
+    17:00–23:59 evening. Shared by every dating runner and the message guard.
+    """
     if now is None:
         now = datetime.now(LONDON)
     if isinstance(now, datetime):
         if now.tzinfo is None:
-            # Tests pass naive datetimes as London wall-clock.
+            # Tests pass naive datetimes as Europe/London wall-clock.
             t = now.time()
         else:
             t = now.astimezone(LONDON).time()
     else:
         t = now
-    # morning before 12:00
+    # Late night continues evening until 02:00
+    if t < dtime(2, 0):
+        return "evening"
     if t < dtime(12, 0):
         return "morning"
-    # afternoon 12:00 to 17:00
     if t < dtime(17, 0):
         return "afternoon"
-    # evening after 17:00
     return "evening"
 
 
@@ -346,16 +434,18 @@ def pick_template_opener(
         # Allow repeating last_sent across matches if pool empty, still no-repeat per match
         pool = _filter(_eligible(lib, bucket, match_key=match_key, exclude_ids=None))
     if not pool:
-        # Exhausted for this match: try any unused enabled template regardless of slot
+        # Slot pool empty (e.g. 02:00 UK morning with only evening lines): use
+        # every unused enabled template regardless of morning/afternoon/evening.
         used = set(lib.used_by_match.get(match_key) or [])
         pool = _filter([t for t in lib.active_templates() if t.id not in used])
-    if not pool and accept_text:
-        # Last resort for keyable: any enabled template that passes, even repeats
+    if not pool:
+        # All enabled templates already used for this match — allow repeats
+        # across the full saved library (still never file defaults / MESSAGE_BANK).
         pool = _filter(list(lib.active_templates()))
     if not pool:
         raise ValueError(f"No unused templates left for match {match_key}")
 
-    # Random among current slot + any (equal weight)
+    # Random among current slot + any, or the cross-slot fallback pool
     tmpl = rng.choice(pool)
     rendered = render_opener_text(tmpl.text, profile_name)
 
@@ -483,12 +573,17 @@ def pick_runner_first_contact_text(
     raw = (message or "").strip()
     bank = [str(x).strip() for x in (fallback_bank or []) if str(x).strip()]
     accept = _honeyboard_keyable if require_keyable else None
-    try:
-        user_data = None
-        if isinstance(state, dict) and isinstance(state.get("opener_library"), dict):
-            user_data = state.get("opener_library")
-        lib = library_from_saved(user_data)
-        if lib.active_templates():
+    lib = ensure_saved_opener_library_on_state(
+        state if isinstance(state, dict) else None
+    )
+    if not lib.active_templates():
+        if isinstance(state, dict):
+            state["no_saved_templates"] = True
+            state["messaging_skip_reason"] = NO_SAVED_TEMPLATES_REASON
+        if not allow_bank_fallback:
+            return ""
+    else:
+        try:
             # Unique match key per send so we rotate within a run without
             # locking to one person forever when runners lack real match ids.
             done = 0
@@ -513,17 +608,33 @@ def pick_runner_first_contact_text(
                 state["last_opener_bucket"] = pick.bucket
                 state.pop("no_saved_templates", None)
             if accept and not accept(pick.text):
-                raise ValueError("picked text not keyable")
-            return pick.text
-        if isinstance(state, dict):
-            state["no_saved_templates"] = True
-            state["messaging_skip_reason"] = NO_SAVED_TEMPLATES_REASON
-    except Exception:
-        if isinstance(state, dict):
-            state["no_saved_templates"] = True
-            state["messaging_skip_reason"] = NO_SAVED_TEMPLATES_REASON
-        if not allow_bank_fallback:
-            return ""
+                # Cross-slot already tried; fall through to any keyable enabled line
+                for t in lib.active_templates():
+                    rendered = render_opener_text(t.text, profile_name)
+                    if accept(rendered):
+                        if isinstance(state, dict):
+                            state["last_opener_template_id"] = t.id
+                            state["last_opener_bucket"] = t.bucket
+                        return rendered
+                if not allow_bank_fallback:
+                    return ""
+            else:
+                return pick.text
+        except Exception:
+            # Library exists — never treat a pick glitch as "no saved templates".
+            # Last resort: any enabled saved line (still no MESSAGE_BANK / file defaults).
+            for t in lib.active_templates():
+                rendered = render_opener_text(t.text, profile_name)
+                if accept and not accept(rendered):
+                    continue
+                if isinstance(state, dict):
+                    state["opener_library"] = lib.to_dict()
+                    state["last_opener_template_id"] = t.id
+                    state["last_opener_bucket"] = t.bucket
+                    state.pop("no_saved_templates", None)
+                return rendered
+            if not allow_bank_fallback:
+                return ""
 
     if not allow_bank_fallback:
         return ""

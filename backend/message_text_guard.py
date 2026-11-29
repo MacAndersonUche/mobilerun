@@ -123,6 +123,56 @@ def _is_dating_run_job(job: Optional[Dict[str, Any]]) -> bool:
     )
 
 
+def guard_job_from_agent_state(
+    agent_state: Optional[Dict[str, Any]] = None,
+    *,
+    job: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Build the job blob message_text_guard needs for dating fixed runners.
+
+    Plan-time enforce used to run with ``job=None``, so custom saved templates
+    (not in CORE / dating_openers.json) were rejected for ``type`` actions while
+    Hinge ``type_keys`` still worked (guarded later with a stamped ``_job``).
+    """
+    out: Dict[str, Any] = {}
+    if isinstance(job, dict):
+        for k in (
+            "dating_run",
+            "dating_app",
+            "mode",
+            "message_text",
+            "bank_text",
+            "selected_message",
+            "allowed_message_text",
+            "message_bank",
+            "allowed_messages",
+            "bank_messages",
+            "opener_library",
+            "user_id",
+            "owner",
+        ):
+            if job.get(k) is not None:
+                out[k] = job.get(k)
+        st_job = job.get("state") if isinstance(job.get("state"), dict) else {}
+        if (
+            st_job.get("opener_library") is not None
+            and out.get("opener_library") is None
+        ):
+            out["opener_library"] = st_job.get("opener_library")
+    st = agent_state if isinstance(agent_state, dict) else {}
+    if st.get("opener_library") is not None and out.get("opener_library") is None:
+        out["opener_library"] = st.get("opener_library")
+    if (
+        out.get("opener_library") is not None
+        or st.get("dating_run")
+        or out.get("dating_run")
+    ):
+        out.setdefault("dating_run", True)
+    if out.get("opener_library") is not None:
+        out["state"] = {"opener_library": out["opener_library"]}
+    return out
+
+
 def _job_has_saved_opener_library(job: Optional[Dict[str, Any]]) -> bool:
     """True when job/state carries at least one enabled saved opener template."""
     if not isinstance(job, dict):

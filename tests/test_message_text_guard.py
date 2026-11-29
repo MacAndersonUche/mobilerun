@@ -253,3 +253,49 @@ def test_dating_job_without_saved_library_rejects_unsaved_defaults():
         job=job,
     )
     assert out["action"] == "fail"
+
+
+def test_guard_allows_custom_saved_template_via_agent_state():
+    """Yubo/Tagged type path: custom lines must pass when state has the library."""
+    from backend.message_text_guard import guard_job_from_agent_state
+
+    custom = "mac custom e12 opener for yubo"
+    agent_state = {
+        "opener_library": {
+            "templates": [
+                {
+                    "id": "e12",
+                    "text": custom,
+                    "bucket": "evening",
+                    "enabled": True,
+                },
+                {
+                    "id": "t_mx0y",
+                    "text": "another mac saved line",
+                    "bucket": "any",
+                    "enabled": True,
+                },
+            ]
+        }
+    }
+    job = guard_job_from_agent_state(agent_state)
+    assert job.get("dating_run") is True
+    out = enforce_message_text(
+        {"action": "type", "text": custom, "reason": "Type Direct box"},
+        "send 5 first contact messages on yubo",
+        job=job,
+    )
+    assert out["action"] == "type"
+    assert out["text"] == custom
+    assert out.get("_text_source") in ("exact_allow", "casefold_allow")
+
+
+def test_guard_without_job_still_rejects_custom_saved_line():
+    """Regression doc: bare enforce (pre-fix) rejected custom templates."""
+    custom = "mac custom e12 opener for yubo"
+    out = enforce_message_text(
+        {"action": "type", "text": custom, "reason": "Type Direct box"},
+        "send 5 first contact messages on yubo",
+        job={},
+    )
+    assert out["action"] == "fail"

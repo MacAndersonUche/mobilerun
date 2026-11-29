@@ -37,8 +37,22 @@ PAID = _tree(
 def _plan(inst, tree, st, dry=False):
     # Force the under-test line once tagged_fixed exists — live runs pick
     # from the opener library. Do not create tagged_fixed early (skip paths
-    # rely on the planner owning that blob).
+    # rely on the planner owning that blob). Seed a saved library so
+    # messaging is not skipped with "no saved templates" (#136+).
     msg = "hi miss you look beautiful"
+    st.setdefault(
+        "opener_library",
+        {
+            "templates": [
+                {
+                    "id": "n04",
+                    "text": msg,
+                    "bucket": "any",
+                    "enabled": True,
+                }
+            ]
+        },
+    )
     tf = st.get("tagged_fixed")
     if isinstance(tf, dict):
         tf["text"] = msg
