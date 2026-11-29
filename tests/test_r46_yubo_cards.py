@@ -189,7 +189,8 @@ def test_type_never_lands_after_retries_skips_card():
     if a["fastpath_step"] == "yubo_card_select_direct":
         a = _p(DIRECT, st)
     assert a["fastpath_step"] == "yubo_card_type"
-    assert a.get("humanize") is False
+    # 00:41 baseline: omit humanize so cloud defaults to True (chunked IME).
+    assert "humanize" not in a
     assert st["yubo_card"]["typed_n"] == 1
     a = _p(DIRECT, st)
     assert a["fastpath_step"] == "yubo_card_type"
@@ -233,7 +234,8 @@ def test_partial_composer_waits_then_retypes_before_skip():
         target=2,
     )
     assert a["fastpath_step"] == "yubo_card_type"
-    assert a.get("clear") is True and a.get("humanize") is False
+    assert a.get("clear") is True
+    assert "humanize" not in a  # default humanize like task_dab6f415
     # Still partial after retype budget → skip, not send, not counted.
     a = plan_yubo_card_first_contact(
         INSTR,
