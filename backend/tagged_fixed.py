@@ -48,8 +48,8 @@ CHAT_XY = (540, 1911)
 CARD_XY = (540, 900)
 MESSAGE_BANK = (
     "hey how are you",
-    "hi miss",
-    "hello miss",
+    "hi miss you look beautiful",
+    "hello pretty lady",
     "good morning",
     "good evening beautiful",
 )

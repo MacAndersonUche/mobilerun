@@ -80,7 +80,7 @@ def test_hinge_keyboard_up_after_heart_types_on_keyboard():
             "awaiting_sheet": True,
             "_deck_seen": True,
             "_heart_y": 1356,
-            "text": "hello miss",
+            "text": "hello pretty lady",
         }
     }
     hist = [
@@ -88,15 +88,15 @@ def test_hinge_keyboard_up_after_heart_types_on_keyboard():
         "tap(937,1356) — Hinge Discover photo heart (937, 1356) to open like sheet",
     ]
     a = plan_hinge_fixed_first_contact(
-        'send 5 first contact messages on hinge "hello miss"',
+        'send 5 first contact messages on hinge "hello pretty lady"',
         tree,
         hist,
         state=st,
-        message="hello miss",
+        message="hello pretty lady",
         target=5,
     )
     assert a["action"] == "type_keys"
-    assert a["text"] == "hello miss"
+    assert a["text"] == "hello pretty lady"
     assert a["clear_keys"] > 0
     assert a.get("lower_first") is False  # sentence-shift already on — no CAPS
     assert a.get("humanize") is False
@@ -113,15 +113,15 @@ def test_type_keys_taps_only_keyboard_band(monkeypatch):
         "dev",
         {
             "action": "type_keys",
-            "text": "hello miss",
+            "text": "hello pretty lady",
             "clear_keys": 3,
             "lower_first": False,
-            "_instruction": 'send 5 first contact messages on hinge "hello miss"',
+            "_instruction": 'send 5 first contact messages on hinge "hello pretty lady"',
         },
     )
-    assert out == 'Typed "hello miss"'
+    assert out == 'Typed "hello pretty lady"'
     # clear_keys + letters only — no Shift tap
-    assert len(taps) == 3 + len("hello miss")
+    assert len(taps) == 3 + len("hello pretty lady")
     assert all(p.get("humanize") is False for p in taps)
     assert all(1700 <= p["y"] <= 2200 for p in taps)
     assert (985, 2186) not in [(p["x"], p["y"]) for p in taps]  # never Done
@@ -153,7 +153,9 @@ def test_dating_fixed_planner_never_hands_off_to_llm():
 
 
 def test_dating_job_never_runs_sms_recovery():
-    assert ca._is_dating_job({}, 'send 5 first contact messages on hinge "hello miss"')
+    assert ca._is_dating_job(
+        {}, 'send 5 first contact messages on hinge "hello pretty lady"'
+    )
     assert not ca._is_dating_job({}, "send an sms to mum in google messages")
 
 

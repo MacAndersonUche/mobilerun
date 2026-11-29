@@ -42,11 +42,11 @@ def _load(name: str) -> str:
 
 
 def test_parse_message_to_n_new_profiles():
-    g = parse_bulk_goal('message "hello miss" to 3 new profiles on Hinge')
+    g = parse_bulk_goal('message "hello pretty lady" to 3 new profiles on Hinge')
     assert g is not None
     assert g["kind"] == "message_new"
     assert g["count"] == 3
-    assert g["message"] == "hello miss"
+    assert g["message"] == "hello pretty lady"
     assert g["app"] == "hinge"
     assert g["contact_scope"] == "new"
 
@@ -74,7 +74,7 @@ def test_plan_routes_new_profiles_to_bulk_not_ai(monkeypatch):
         ca.plan_next_action,
     )
     act = plan_next_action(
-        'message "hello miss" to 3 new profiles on Hinge',
+        'message "hello pretty lady" to 3 new profiles on Hinge',
         '<hierarchy empty="true"/>',
         [],
         package="",
@@ -87,8 +87,10 @@ def test_plan_routes_new_profiles_to_bulk_not_ai(monkeypatch):
 
 def test_extract_quoted_message_to_profiles():
     assert (
-        extract_user_message_text('message "hello miss" to 3 new profiles on Hinge')
-        == "hello miss"
+        extract_user_message_text(
+            'message "hello pretty lady" to 3 new profiles on Hinge'
+        )
+        == "hello pretty lady"
     )
     assert (
         extract_user_message_text('reply "hey there" to 5 existing chats')

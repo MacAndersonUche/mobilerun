@@ -166,7 +166,7 @@ test.describe('Dating opener dirty state', () => {
         },
         {
           id: 'n02',
-          text: 'hi miss',
+          text: 'hello pretty lady',
           bucket: 'any',
           enabled: true,
         },

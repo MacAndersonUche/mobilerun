@@ -64,7 +64,13 @@ def _plan(tree, st, hist=None):
 
 
 def test_fixed_planner_taps_direct_never_send_on_blast():
-    st = {"bulk_message_new": {"done": 0, "typed": True}}
+    st = {
+        "bulk_message_new": {
+            "done": 0,
+            "typed": True,
+            "text": "hi miss you look beautiful",
+        }
+    }
     act = _plan(BLAST, st)
     assert act["action"] == "tap"
     assert 737 <= act["x"] <= 973, act  # Direct tile, not send (986,1335)
@@ -72,7 +78,13 @@ def test_fixed_planner_taps_direct_never_send_on_blast():
 
 
 def test_blast_that_wont_switch_stops_without_sending():
-    st = {"bulk_message_new": {"done": 0, "typed": True}}
+    st = {
+        "bulk_message_new": {
+            "done": 0,
+            "typed": True,
+            "text": "hi miss you look beautiful",
+        }
+    }
     acts = [_plan(BLAST, st) for _ in range(4)]
     assert all(a["action"] == "tap" and a["x"] < 980 for a in acts[:3])
     assert acts[3]["action"] == "fail"
@@ -274,7 +286,7 @@ def test_bank_text_passes_guard_for_fixed_planners():
         None,
         package="com.hily.app",
         dry_run=False,
-        agent_state={},
+        agent_state={"bulk_message_new": {"done": 0, "text": "hey how are you"}},
     )
     assert a["action"] == "type" and a["text"] == "hey how are you"
 
@@ -283,14 +295,21 @@ def test_hily_likes_sent_empty_goes_to_discover():
     t = (FIX / "hily_likes_sent.xml").read_text(encoding="utf-8")
     t = t.replace('d="chat_request"', 'd="photo"')
     # r53: Likes sent tapped and already scrolled to the end
-    st = {"bulk_message_new": {"done": 2, "_ls_tapped": True, "_ls_scrolls": 4}}
+    st = {
+        "bulk_message_new": {
+            "done": 2,
+            "_ls_tapped": True,
+            "_ls_scrolls": 4,
+            "text": "hi miss you look beautiful",
+        }
+    }
     a = plan_hily_fixed_first_contact(
         "send 5 first contact messages on hily",
         t,
         [],
         state=st,
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
         target=5,
     )
     assert (a["x"], a["y"]) == DISCOVER_TAB_XY
@@ -298,14 +317,20 @@ def test_hily_likes_sent_empty_goes_to_discover():
 
 def test_hily_discover_grid_opens_person_not_crush():
     t = (FIX / "hily_top_picks_grid.xml").read_text(encoding="utf-8")
-    st = {"bulk_message_new": {"done": 2, "_via_discover": True}}
+    st = {
+        "bulk_message_new": {
+            "done": 2,
+            "_via_discover": True,
+            "text": "hi miss you look beautiful",
+        }
+    }
     a = plan_hily_fixed_first_contact(
         "send 5 first contact messages on hily",
         t,
         [],
         state=st,
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
         target=5,
     )
     assert a["action"] == "tap"
@@ -327,14 +352,20 @@ def _hinge(
     ),
 ):
     t = (FIX / f"{name}.xml").read_text(encoding="utf-8")
-    st = {"bulk_message_new": {"done": 1, "_opened_discover": True}}
+    st = {
+        "bulk_message_new": {
+            "done": 1,
+            "_opened_discover": True,
+            "text": "hi miss you look beautiful",
+        }
+    }
     return plan_hinge_fixed_first_contact(
         "send 5 first contact messages on hinge",
         t,
         list(hist),
         state=st,
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
         target=5,
     )
 

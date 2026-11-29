@@ -32,7 +32,7 @@ def test_dry_mbm_sheet_never_types():
         "send 2 first contact messages on Hily",
         tree,
         ["Opened Hily", "Open Hily Likes sent"],
-        state={},
+        state={"bulk_message_new": {"done": 0, "text": "hey how are you"}},
         package="com.hily.app",
         dry_run=True,
     )
@@ -47,7 +47,7 @@ def test_dry_mbm_sheet_never_types():
 
 def test_live_mbm_types_then_sends_not_crush():
     tree = (FIX / "hily_mbm_shann.xml").read_text(encoding="utf-8")
-    st = {"bulk_message_new": {"done": 0, "typed": False}}
+    st = {"bulk_message_new": {"done": 0, "typed": False, "text": "hey how are you"}}
     act = plan_hily_fixed_first_contact(
         "send 2 first contact messages on Hily",
         tree,
@@ -97,7 +97,7 @@ def test_mbm_empty_box_retypes_never_sends():
     # PR #83 rule on Hily too: the type never landed, so Send must NOT be
     # tapped — retype, bounded, and nothing counts as sent.
     tree = (FIX / "hily_mbm_shann.xml").read_text(encoding="utf-8")
-    st = {"bulk_message_new": {"done": 0, "typed": True}}
+    st = {"bulk_message_new": {"done": 0, "typed": True, "text": "hey how are you"}}
     act = plan_hily_fixed_first_contact(
         "send 2 first contact messages on Hily",
         tree,
@@ -121,9 +121,15 @@ def test_allowance_zero_stops_without_send():
         "send 2 first contact messages on Hily",
         tree,
         ["Opened Hily"],
-        state={"bulk_message_new": {"done": 0, "typed": False}},
+        state={
+            "bulk_message_new": {
+                "done": 0,
+                "typed": False,
+                "text": "hi miss you look beautiful",
+            }
+        },
         dry_run=False,
-        message="hello miss",
+        message="hello pretty lady",
         target=2,
     )
     assert act is not None
@@ -138,9 +144,9 @@ def test_likes_sent_taps_chat_request_not_crush():
         "send 2 first contact messages on Hily",
         tree,
         ["Opened Hily", "Open Hily Activity"],
-        state={"bulk_message_new": {"done": 0}},
+        state={"bulk_message_new": {"done": 0, "text": "hi miss you look beautiful"}},
         dry_run=False,
-        message="hello miss",
+        message="hello pretty lady",
         target=2,
     )
     assert act is not None
@@ -164,7 +170,7 @@ def test_not_for_you_dialog_taps_skip_profile():
         "send 2 first contact messages on Hily",
         tree,
         ["Opened Hily"],
-        state={"bulk_message_new": {"done": 0}},
+        state={"bulk_message_new": {"done": 0, "text": "hey how are you"}},
         dry_run=False,
         message="hey how are you",
         target=2,
@@ -181,7 +187,7 @@ def test_finder_opens_activity_not_crush():
         "send 2 first contact messages on Hily",
         tree,
         ["Opened Hily"],
-        state={"bulk_message_new": {"done": 0}},
+        state={"bulk_message_new": {"done": 0, "text": "hey how are you"}},
         dry_run=False,
         message="hey how are you",
         target=2,
@@ -197,7 +203,7 @@ def test_activity_tab_fails_after_three_misses():
     # the executor's same-decision guard stopped the run. Now bounded —
     # 3 taps, then an honest fail.
     tree = '<hierarchy><w p="com.hily.app" f="1"><n t="Jorgia, 28" i="userNameAgeField"/><n i="ActionButton_CRUSH" c="1" xy="540,1959"/><n i="ActionButton_LIKE" c="1" xy="750,1959"/><n d="Finder" xy="142,2190"/></w></hierarchy>'
-    st = {"bulk_message_new": {"done": 0}}
+    st = {"bulk_message_new": {"done": 0, "text": "hey how are you"}}
     acts = [
         plan_hily_fixed_first_contact(
             "send 2 first contact messages on Hily",
@@ -223,7 +229,7 @@ def test_likes_sent_tab_fails_after_three_misses():
         '<n t="Activity" xy="540,100"/><n t="Visitors" xy="540,300"/>'
         "</w></hierarchy>"
     )
-    st = {"bulk_message_new": {"done": 0}}
+    st = {"bulk_message_new": {"done": 0, "text": "hey how are you"}}
     acts = [
         plan_hily_fixed_first_contact(
             "send 2 first contact messages on Hily",

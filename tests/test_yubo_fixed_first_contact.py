@@ -29,7 +29,14 @@ def test_dry_say_hello_never_types():
         "send 2 first contact messages on Yubo",
         tree,
         ["Opened Yubo", "Open Yubo New friends contact"],
-        state={},
+        state={
+            "yubo_card": {
+                "sent": 0,
+                "cards": 0,
+                "phase": "open",
+                "text": "hey how are you",
+            }
+        },
         package="co.yellw.yellowapp",
         dry_run=True,
     )
@@ -41,7 +48,7 @@ def test_dry_say_hello_never_types():
 
 def test_live_types_then_sends_not_yubucks():
     tree = (FIX / "yubo_say_hello.xml").read_text(encoding="utf-8")
-    st = {"bulk_message_new": {"done": 0, "typed": False}}
+    st = {"bulk_message_new": {"done": 0, "typed": False, "text": "hey how are you"}}
     act = plan_yubo_fixed_first_contact(
         "send 2 first contact messages on Yubo",
         tree,
@@ -88,7 +95,7 @@ def test_live_empty_box_retypes_never_sends():
     # PR #83 rule on Yubo too: the type never landed, so Send must NOT be
     # tapped — retype, bounded, and nothing counts as sent.
     tree = (FIX / "yubo_say_hello.xml").read_text(encoding="utf-8")
-    st = {"bulk_message_new": {"done": 0, "typed": True}}
+    st = {"bulk_message_new": {"done": 0, "typed": True, "text": "hey how are you"}}
     act = plan_yubo_fixed_first_contact(
         "send 2 first contact messages on Yubo",
         tree,
@@ -111,9 +118,9 @@ def test_new_friends_taps_person_not_reactions_or_infinity():
         "send 2 first contact messages on Yubo",
         tree,
         ["Opened Yubo", "Open Yubo Chat tab"],
-        state={"bulk_message_new": {"done": 0}},
+        state={"bulk_message_new": {"done": 0, "text": "hi miss you look beautiful"}},
         dry_run=False,
-        message="hello miss",
+        message="hello pretty lady",
         target=2,
     )
     assert act is not None
@@ -129,9 +136,15 @@ def test_direct_sheet_selects_direct_not_blast():
         "send 2 first contact messages on Yubo",
         tree,
         ["Opened Yubo", "Tap Send a message"],
-        state={"bulk_message_new": {"done": 0, "typed": False}},
+        state={
+            "bulk_message_new": {
+                "done": 0,
+                "typed": False,
+                "text": "hi miss you look beautiful",
+            }
+        },
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
         target=2,
     )
     assert act is not None
@@ -151,7 +164,7 @@ def test_infinity_backs_out():
         "send 2 first contact messages on Yubo",
         tree,
         ["Opened Yubo"],
-        state={"bulk_message_new": {"done": 0}},
+        state={"bulk_message_new": {"done": 0, "text": "hey how are you"}},
         dry_run=False,
         message="hey how are you",
         target=2,

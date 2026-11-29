@@ -67,7 +67,12 @@ NAME = "Boo"
 MAX_RECOVER = 8
 MAX_SAME_CARD = 3
 MESSAGE_CAP = 5
-BANK = ("hey how are you", "hi miss", "hello miss", "good morning")
+BANK = (
+    "hey how are you",
+    "hi miss you look beautiful",
+    "hello pretty lady",
+    "good morning",
+)
 
 # Fractional coordinates (screen width/height fractions) for Boo's discovery screen.
 # Derived from Mac's portrait SM-G996B screenshot (~1080x2400).

@@ -20,8 +20,7 @@
     {"id": "e04", "bucket": "evening", "enabled": true, "text": "evening, anything good happen today?"},
 
     {"id": "n01", "bucket": "any", "enabled": true, "text": "hey how are you"},
-    {"id": "n02", "bucket": "any", "enabled": true, "text": "hi miss"},
-    {"id": "n03", "bucket": "any", "enabled": true, "text": "hello miss"},
+    {"id": "n02", "bucket": "any", "enabled": true, "text": "hello pretty lady"},
     {"id": "n04", "bucket": "any", "enabled": true, "text": "hi miss you look beautiful"},
     {"id": "n05", "bucket": "any", "enabled": true, "text": "that smile of yours is unfair"},
     {"id": "n06", "bucket": "any", "enabled": true, "text": "you've got a look that stops the scroll"},

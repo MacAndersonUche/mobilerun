@@ -92,7 +92,7 @@ def test_hily_run_types_on_shann_mbm():
         ["Opened Hily"],
         state=st,
         dry_run=False,
-        message="hi miss",
+        message="hi miss you look beautiful",
     )
     assert act is not None
     assert act["action"] == "type"

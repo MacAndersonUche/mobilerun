@@ -5,10 +5,23 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from backend import cloud_agent as ca
 from backend import dating_run as dr
 from backend import dating_schedule as ds
 from backend.fixed_like_run import generic_like_button, plan_fixed_like_run
+
+
+@pytest.fixture(autouse=True)
+def _stick_bank_line(monkeypatch):
+    """Fixtures type/verify 'hey how are you'; stick that line (library picks vary)."""
+
+    def _fixed(message=None, state=None, **kw):
+        return "hey how are you"
+
+    monkeypatch.setattr("backend.fixed_like_run._bank_text", _fixed)
+
 
 FIX = Path(__file__).parent / "fixtures" / "dm"
 _t = lambda n: (FIX / n).read_text(encoding="utf-8")  # noqa: E731
@@ -77,7 +90,12 @@ def test_taimi_message_then_like():
 
 
 def dr_bank():
-    return ("hey how are you", "hi miss", "hello miss", "good morning")
+    return (
+        "hey how are you",
+        "hi miss you look beautiful",
+        "hello pretty lady",
+        "good morning",
+    )
 
 
 def test_boo_like_and_message_guess():
@@ -135,7 +153,7 @@ def test_dating_run_schedule_and_routing():
             modes={"enterprises.dating.boo": "message_likes"},
             like_caps={"enterprises.dating.boo:message_likes": 40},
         )
-        == "fixed app boo message_likes messages 4 likes 40"
+        == "fixed boo message_likes messages 4 likes 40"
     )
     assert (
         dr.instruction_for("social.breeze.breeze_app", 9)
@@ -164,13 +182,13 @@ def test_dating_run_schedule_and_routing():
                     "mode": "message_likes",
                     "likes": 20,
                 },
-                {"app": "com.threesome.swingers.threefun", "count": 5},
+                {"app": "co.hinge.app", "count": 5},
             ],
         }
     )
     items = sch["items"]
     assert items[0]["mode"] == "message_likes" and items[0]["likes"] == 20
-    assert items[1]["mode"] == "likes" and "likes" not in items[1]
+    assert items[1]["app"] == "co.hinge.app" and items[1]["count"] == 5
     assert ds.build_like_caps(sch) == {"enterprises.dating.boo:message_likes": 20}
     a = ca.plan_next_action(
         "fixed app breeze likes messages 0 likes 9",

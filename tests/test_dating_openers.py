@@ -40,6 +40,9 @@ def test_seed_file_has_about_20_slotted_lines(library: OpenerLibrary):
     texts = {t.text.lower() for t in library.templates}
     assert "good evening beautiful" in texts
     assert "hi miss you look beautiful" in texts
+    assert "hello pretty lady" in texts
+    assert "hi miss" not in texts
+    assert "hello miss" not in texts
     assert any("good morning" in t for t in texts)
     for t in library.templates:
         assert "—" not in t.text and "–" not in t.text
@@ -151,7 +154,7 @@ def test_pick_runner_falls_back_when_library_empty():
         t.enabled = False
     state = {"opener_library": lib.to_dict()}
     text = pick_runner_first_contact_text(
-        fallback_bank=("hey how are you", "hi miss"),
+        fallback_bank=("hey how are you", "hi miss you look beautiful"),
         message="",
         state=state,
         now=datetime(2026, 6, 1, 10, 0, 0),

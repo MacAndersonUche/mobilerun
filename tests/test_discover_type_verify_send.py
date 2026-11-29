@@ -43,6 +43,9 @@ HINGE_INSTR = "send 2 first contact messages on Hinge"
 
 
 def _fb(tree, st, hist, **kw):
+    # Stick Mac's photo-comment line — live runs pick from the opener library.
+    bulk = st.setdefault("bulk_message_new", {})
+    bulk.setdefault("text", PHOTO_COMMENT_TEXT)
     return plan_facebook_dating_fixed_first_contact(
         FB_INSTR,
         tree,
@@ -55,7 +58,10 @@ def _fb(tree, st, hist, **kw):
     )
 
 
-def _hinge(tree, st, hist, message="hi miss", **kw):
+def _hinge(tree, st, hist, message="hi miss you look beautiful", **kw):
+    # Stick the under-test line — live runs pick from the opener library.
+    bulk = st.setdefault("bulk_message_new", {})
+    bulk.setdefault("text", message)
     return plan_hinge_fixed_first_contact(
         HINGE_INSTR,
         tree,
@@ -122,38 +128,46 @@ def test_fb_unfocused_box_gets_focus_tap_first():
 def test_fb_typed_box_sends_and_counts():
     sheet = (FIX / "fb_dating_comment_sheet.xml").read_text(encoding="utf-8")
     typed = (FIX / "fb_dating_comment_typed_r46.xml").read_text(encoding="utf-8")
+    profile = (FIX / "fb_dating_profile_ellie.xml").read_text(encoding="utf-8")
     st = {"bulk_message_new": {"done": 0, "typed": False}}
     act = _fb(sheet, st, ["Opened Facebook Dating"])
     assert act.get("action") == "type"
     act2 = _fb(typed, st, ["Type photo comment"])
     assert act2.get("action") == "tap"
     assert (act2.get("x"), act2.get("y")) == SEND_XY
+    # Count happens once off the sheet, never at the Send tap itself.
+    assert st["bulk_message_new"]["done"] == 0
+    assert st["bulk_message_new"].get("awaiting_send")
+    _fb(profile, st, ["Facebook Dating Send"])
     assert st["bulk_message_new"]["done"] == 1
 
 
 def test_fb_after_send_sheet_lingers_waits_then_backs_out():
     sheet = (FIX / "fb_dating_comment_sheet.xml").read_text(encoding="utf-8")
     typed = (FIX / "fb_dating_comment_typed_r46.xml").read_text(encoding="utf-8")
-    st = {"bulk_message_new": {"done": 0, "typed": False}}
-    assert _fb(sheet, st, ["Opened Facebook Dating"]).get("action") == "type"
-    act = _fb(typed, st, ["Type photo comment"])
-    assert act.get("action") == "tap"
-    assert st["bulk_message_new"]["done"] == 1
-    # Sheet still open, box now empty: wait for it to close — never retype.
+    st = {
+        "bulk_message_new": {
+            "done": 0,
+            "typed": False,
+            "awaiting_send": True,
+            "pending_count": True,
+            "text": PHOTO_COMMENT_TEXT,
+            "just_sent": True,
+            "closing": True,
+            "close_tries": 0,
+        }
+    }
+    # Sheet still open after Send: Back out (bounded) — never retype.
     act = _fb(sheet, st, ["Tap Send"])
-    assert act.get("action") == "wait"
-    assert st["bulk_message_new"]["done"] == 1
-    # Still open: Back out (bounded), still never a type.
-    act = _fb(sheet, st, ["Wait for sheet to close"])
     assert act.get("action") == "press_button"
     assert act.get("button") == "back"
-    assert st["bulk_message_new"]["done"] == 1
+    assert st["bulk_message_new"]["done"] == 0
     act = _fb(sheet, st, ["Dismiss the sheet"])
     assert act.get("action") == "press_button"
     assert act.get("button") == "back"
     act = _fb(sheet, st, ["Dismiss the sheet"])
     assert act.get("action") == "fail"
-    assert st["bulk_message_new"]["done"] == 1
+    assert st["bulk_message_new"]["done"] == 0
 
 
 def test_fb_send_retry_when_text_stays_in_box():
@@ -162,16 +176,17 @@ def test_fb_send_retry_when_text_stays_in_box():
     sheet = (FIX / "fb_dating_comment_sheet.xml").read_text(encoding="utf-8")
     assert _fb(sheet, st, ["Opened Facebook Dating"]).get("action") == "type"
     assert _fb(typed, st, ["Type photo comment"]).get("action") == "tap"
-    assert st["bulk_message_new"]["done"] == 1
+    assert st["bulk_message_new"]["done"] == 0
+    assert st["bulk_message_new"].get("awaiting_send")
     # Text still in the box after Send: one more Send tap, no recount.
     act = _fb(typed, st, ["Tap Send"])
     assert act.get("action") == "tap"
     assert (act.get("x"), act.get("y")) == SEND_XY
-    assert st["bulk_message_new"]["done"] == 1
+    assert st["bulk_message_new"]["done"] == 0
     # Still there after the retry: fail honestly.
     act = _fb(typed, st, ["Tap Send again"])
     assert act.get("action") == "fail"
-    assert st["bulk_message_new"]["done"] == 1
+    assert st["bulk_message_new"]["done"] == 0
 
 
 # --- Hinge -----------------------------------------------------------------
@@ -182,7 +197,7 @@ def test_hinge_type_never_lands_never_sends():
     st = {"bulk_message_new": {"done": 0, "typed": False}}
     act = _hinge(tree, st, ["Opened Hinge", "Hinge Discover photo heart"])
     assert act.get("action") == "type"
-    assert act.get("text") == "hi miss"
+    assert act.get("text") == "hi miss you look beautiful"
     assert act.get("humanize") is False
     # Box still empty: retype, bounded — never Send Like, never counted.
     act2 = _hinge(tree, st, ["Opened Hinge", "Type like-sheet comment"])
