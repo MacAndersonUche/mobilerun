@@ -661,7 +661,6 @@ async def api_version():
     }
 
 
-
 def _lan_endpoints(port: Optional[int] = None) -> tuple[str, str]:
     """HTTP + WS URLs for laptop LAN (mDNS / QR)."""
     try:

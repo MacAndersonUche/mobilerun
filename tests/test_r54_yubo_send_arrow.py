@@ -21,11 +21,7 @@ def _p(tree, st, target=5):
     msg = "hey how are you"
     st.setdefault(
         "opener_library",
-        {
-            "templates": [
-                {"id": "n01", "text": msg, "bucket": "any", "enabled": True}
-            ]
-        },
+        {"templates": [{"id": "n01", "text": msg, "bucket": "any", "enabled": True}]},
     )
     yc = st.get("yubo_card")
     if isinstance(yc, dict):

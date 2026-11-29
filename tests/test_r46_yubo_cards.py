@@ -35,11 +35,7 @@ def _p(tree, st, target=2, dry=False):
     msg = "hey how are you"
     st.setdefault(
         "opener_library",
-        {
-            "templates": [
-                {"id": "n01", "text": msg, "bucket": "any", "enabled": True}
-            ]
-        },
+        {"templates": [{"id": "n01", "text": msg, "bucket": "any", "enabled": True}]},
     )
     yc = st.get("yubo_card")
     if isinstance(yc, dict):
@@ -68,9 +64,7 @@ def test_unfocused_direct_box_focuses_before_type():
     """
     # Fixture EditText is focused (f=1); strip focus to simulate post-Direct.
     unfocused = DIRECT.replace('e="1" f="1"', 'e="1"')
-    assert 'f="1"' not in unfocused or unfocused.count('f="1"') < DIRECT.count(
-        'f="1"'
-    )
+    assert 'f="1"' not in unfocused or unfocused.count('f="1"') < DIRECT.count('f="1"')
     st: dict = {}
     _p(DECK, st)
     a = _p(unfocused, st)
