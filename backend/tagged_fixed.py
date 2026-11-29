@@ -31,6 +31,7 @@ try:
         tagged_dismiss_exit_dialog,
         tagged_location_overlay_continue,
     )
+    from messaging_skip_fallback import note_contact_skip
 except ImportError:  # pragma: no cover
     from backend.dm_heuristics import (  # type: ignore
         _fp,
@@ -39,6 +40,7 @@ except ImportError:  # pragma: no cover
         tagged_dismiss_exit_dialog,
         tagged_location_overlay_continue,
     )
+    from backend.messaging_skip_fallback import note_contact_skip  # type: ignore
 
 PLANNER = "tagged_fixed"
 PKG = "com.taggedapp"
@@ -476,6 +478,26 @@ def _remember_sent(tg: Dict[str, Any], name: str) -> None:
         tg["sent_names"] = names
 
 
+def _mark_skip_and_back(
+    tg: Dict[str, Any], *, name: str, reason: str, dry_run: bool
+) -> Dict[str, Any]:
+    who = str(name or tg.get("name") or tg.get("existing") or "this card").strip()
+    note_contact_skip(tg, reason=reason, name=who)
+    tg["existing"] = who
+    tg["phase"] = "skip_existing"
+    tg["liked_this"] = False
+    tg["sent_this"] = False
+    tg["awaiting_sent"] = ""
+    tg["send_retry"] = 0
+    return _act(
+        "press_button",
+        "tagged_fixed_skip_after_failure",
+        f"Skip {who} after messaging failure — Back, will not message them again",
+        dry_run,
+        button="back",
+    )
+
+
 def _act(kind: str, step: str, reason: str, dry_run: bool, **kw: Any) -> Dict[str, Any]:
     a = {
         "action": kind,
@@ -680,11 +702,11 @@ def plan_tagged_fixed(
                         x=xy[0],
                         y=xy[1],
                     )
-            return _act(
-                "fail",
-                "tagged_fixed_not_sent",
-                f"Tagged message did not send ('{pending}' still in the box) — stop",
-                dry_run,
+            return _mark_skip_and_back(
+                tg,
+                name=str(tg.get("name") or tname or ""),
+                reason=f"Tagged message did not send ('{pending}' still in the box) — skipped",
+                dry_run=dry_run,
             )
         else:
             if int(tg.get("confirm_tries") or 0) < 2:
@@ -699,11 +721,11 @@ def plan_tagged_fixed(
                     _vision_check=_SENT_BUBBLE_VISION.format(text=pending),
                     _vision_tag="tagged_sent_bubble",
                 )
-            return _act(
-                "fail",
-                "tagged_fixed_not_sent",
-                "Tagged message send was not confirmed — stop",
-                dry_run,
+            return _mark_skip_and_back(
+                tg,
+                name=str(tg.get("name") or tname or ""),
+                reason="Tagged message send was not confirmed — skipped",
+                dry_run=dry_run,
             )
 
     # Existing conversation, or this line already delivered (27 Nov:
