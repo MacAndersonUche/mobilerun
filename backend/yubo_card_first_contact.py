@@ -9,10 +9,13 @@ Per card:
   1. Tap the card's "Send a message" pill (never the rocket boost).
   2. The sheet opens on paid Blast — tap Direct; never type/send on Blast.
   3. Type a message-bank line (cleared box), tap the purple up arrow.
-  4. Count it only after a sent signal shows on screen and the text box is
-     empty (or the sheet has closed). No signal after a few waits → the card
-     is NOT counted, and it is still swiped (never message one person twice).
-  5. Swipe the card right, wait for the next card's name, repeat until N.
+  4. Count it only after a real sent confirmation: "Message sent" (or the
+     full line visible outside the box). Sheet-closed / empty-box alone must
+     NOT count (task_c6bfe86c: missed send + deck looked like success).
+  5. Swipe the card right only after confirm or a genuine skip; never swipe
+     after a half-typed line as if it sent.
+  6. Type with humanize=False (one paste). If the box is still a prefix of
+     the line, wait once then clear+retype once; only then skip.
 
 Coordinates (S21+ 1080x2400):
   "Send a message" pill (260, 2000) — 19 Nov map, text node used when present.
@@ -20,8 +23,7 @@ Coordinates (S21+ 1080x2400):
   Up arrow (986, 1335) — right of the composer, 22 Nov + 24 Nov dumps.
   Like swipe 250,1000 → 1050,1050 — 19 Nov map.
   Deck tab (140, 2194) — 19 Nov map.
-  Sent = the sheet closes back to the deck after the up arrow (19 Nov map,
-  24 Nov prod job), or the box empties, or a "sent" text shows.
+  Sent = "Message sent" / full outgoing line — never sheet-close alone.
 No LLM; Yubucks (840,158), rocket (1000,2000), Blast, Super Blast,
 Infinity/HyperSurge are never tapped.
 """
@@ -103,22 +105,51 @@ def on_send_sheet(tree: str) -> bool:
 
 
 def sent_seen(tree: str, text: str) -> bool:
-    """A sent signal on screen: 'sent' text, or the line shown outside the box."""
+    """True only for a real chat confirmation — not sheet-close / empty box.
+
+    Accepts a 'Message sent' toast, or the full opener visible outside the
+    editable composer. Partial prefixes and deck-only trees do not count.
+    """
     want = (text or "").strip().lower()
     for n in _parse_compact_nodes(tree):
         if n.get("editable"):
             continue
         t = (n.get("text") or n.get("label") or "").strip()
-        if not t or len(t) > 60:
+        if not t or len(t) > 120:
             continue
         low = t.lower()
         if "send a message" in low or "unsent" in low:
             continue
         if _SENT_RE.search(low):
             return True
-        if want and low == want:
+        if want and (low == want or want in low):
             return True
     return False
+
+
+def _composer_ready(box: str, text: str) -> bool:
+    """Full opener in the Direct box (exact match)."""
+    return (box or "").strip().lower() == (text or "").strip().lower()
+
+
+def _composer_partial_prefix(box: str, text: str) -> bool:
+    """Box holds a proper prefix of the opener — typing still landing / cut off."""
+    b = (box or "").strip().lower()
+    t = (text or "").strip().lower()
+    if not b or not t or b == t:
+        return False
+    return t.startswith(b) and len(b) >= 8
+
+
+def _safe_send_xy(tree: str) -> Tuple[int, int]:
+    """Up-arrow beside the composer; never a keyboard key near the bottom."""
+    xy = _send_right_of_composer(tree) or SEND_XY
+    if xy in _PAID_XY:
+        return SEND_XY
+    # task_c6bfe86c: finder returned ~(990,2202) on the keyboard — miss.
+    if int(xy[1]) > 1800 or int(xy[1]) < 900:
+        return SEND_XY
+    return (int(xy[0]), int(xy[1]))
 
 
 def _pill(tree: str) -> Tuple[int, int]:
@@ -165,6 +196,7 @@ def _skip_current_card(
     yc["waits"] = 0
     yc["send_retry"] = 0
     yc["typed_n"] = 0
+    yc["typed_waited"] = False
     bulk = st.setdefault("bulk_message_new", {})
     bulk["last_skip_reason"] = reason
     bulk["skipped_n"] = int(yc.get("skipped_n") or 0)
@@ -235,16 +267,10 @@ def plan_yubo_card_first_contact(
     # ---- waiting for the sent signal ----
     if phase == "awaiting_sent":
         box = composer_text(ui_tree).lower() if sheet else ""
-        # r48: Yubo's sent signal for a Direct to a card is the sheet closing
-        # back to the deck (19 Nov map; 24 Nov 10:28 job: 4 sends, the sheet
-        # closed every time, none counted, waits tripped stuck-Back). The
-        # sheet still open with an empty box also means it went.
-        closed_to_deck = not sheet and yubo_on_deck(ui_tree, _log=False)
-        if (
-            (sent_seen(ui_tree, text) and not box)
-            or closed_to_deck
-            or (sheet and not box and not blast_selected(ui_tree))
-        ):
+        # Count ONLY on a real confirmation (toast / full outgoing line).
+        # Sheet closed to deck or empty box alone was a false "sent" when the
+        # up-arrow miss + loop-guard left the deck (task_c6bfe86c Hannah).
+        if sent_seen(ui_tree, text):
             yc["sent"] = sent = sent + 1
             st["bulk_message_new"]["done"] = sent
             yc["phase"] = "swipe"
@@ -255,19 +281,18 @@ def plan_yubo_card_first_contact(
                 from dating.openers import clear_sticky_opener  # type: ignore
             clear_sticky_opener(yc)
             phase = "swipe"
-        elif sheet and box == text.lower():
+        elif sheet and _composer_ready(box, text):
             tries = int(yc.get("send_retry") or 0)
             if tries < 1 and not blast_selected(ui_tree):
                 yc["send_retry"] = tries + 1
-                xy = _send_right_of_composer(ui_tree) or SEND_XY
-                if xy not in _PAID_XY:
-                    return _act(
-                        "tap",
-                        "yubo_card_send_retry",
-                        f"'{text}' still in the box — tap the up arrow again",
-                        x=int(xy[0]),
-                        y=int(xy[1]),
-                    )
+                xy = _safe_send_xy(ui_tree)
+                return _act(
+                    "tap",
+                    "yubo_card_send_retry",
+                    f"'{text}' still in the box — tap the up arrow again",
+                    x=int(xy[0]),
+                    y=int(xy[1]),
+                )
             try:
                 from mobilerun.dating.openers import clear_sticky_opener
             except ImportError:  # pragma: no cover
@@ -289,7 +314,7 @@ def plan_yubo_card_first_contact(
                     seconds=1.5,
                     delay_s=1.5,
                 )
-            # no sent signal after waits — skip this card, keep going
+            # No confirmation — do NOT count as sent.
             try:
                 from mobilerun.dating.openers import clear_sticky_opener
             except ImportError:  # pragma: no cover
@@ -338,37 +363,49 @@ def plan_yubo_card_first_contact(
             )
         yc["direct_tries"] = 0
         box = composer_text(ui_tree)
-        if box.lower() != text.lower():
-            # Normal retries first (2 type attempts); only then skip this card.
-            if yc.get("typed_n", 0) >= 2:
-                return _skip_current_card(
-                    yc,
-                    st,
-                    reason=(
-                        f"Yubo text never landed for {yc.get('card') or 'this card'} "
-                        f"after 2 tries — skipped"
-                    ),
+        if not _composer_ready(box, text):
+            # Partial land (chunked IME / lag): wait once for the rest to appear
+            # before retyping or skipping (task_c6bfe86c Beth/Katie).
+            if _composer_partial_prefix(box, text) and not yc.get("typed_waited"):
+                yc["typed_waited"] = True
+                return _act(
+                    "wait",
+                    "yubo_card_wait_typed",
+                    f"Waiting for full Direct text to land "
+                    f"({len(box)}/{len(text)} chars)",
+                    seconds=1.2,
+                    delay_s=1.2,
                 )
-            yc["typed_n"] = int(yc.get("typed_n") or 0) + 1
-            return _act(
-                "type",
-                "yubo_card_type",
-                f"Type '{text}' in the Direct box",
-                text=text,
-                clear=True,
+            # One clear+retype (paste). Only skip after that genuine retry fails.
+            if int(yc.get("typed_n") or 0) < 2:
+                yc["typed_n"] = int(yc.get("typed_n") or 0) + 1
+                return _act(
+                    "type",
+                    "yubo_card_type",
+                    f"Type '{text}' in the Direct box",
+                    text=text,
+                    clear=True,
+                    humanize=False,
+                )
+            return _skip_current_card(
+                yc,
+                st,
+                reason=(
+                    f"Yubo text never landed for {yc.get('card') or 'this card'} "
+                    f"after wait+retype — skipped"
+                ),
             )
         if blast_selected(ui_tree):  # belt and braces
             return _act(
                 "fail", "yubo_card_refuse_blast", "Blast selected at send — refuse"
             )
-        xy = _send_right_of_composer(ui_tree) or SEND_XY
-        if xy in _PAID_XY:
-            xy = SEND_XY
+        xy = _safe_send_xy(ui_tree)
         yc["attempts"] = int(yc.get("attempts") or 0) + 1
         yc["phase"] = "awaiting_sent"
         yc["waits"] = 0
         yc["send_retry"] = 0
         yc["typed_n"] = 0
+        yc["typed_waited"] = False
         return _act(
             "tap",
             "yubo_card_send",
@@ -434,6 +471,7 @@ def plan_yubo_card_first_contact(
         yc["cards"] = cards + 1
         yc["card"] = name
         yc["typed_n"] = 0
+        yc["typed_waited"] = False
         xy = _pill(ui_tree)
         return _act(
             "tap",
