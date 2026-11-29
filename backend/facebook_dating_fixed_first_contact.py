@@ -307,7 +307,9 @@ def _remember_sent(bulk: Dict[str, Any], name: str) -> None:
 def _skip_current_profile(
     bulk: Dict[str, Any], *, name: str, reason: str, planner: str
 ) -> Dict[str, Any]:
-    who = str(name or bulk.get("pending_name") or bulk.get("name") or "this profile").strip()
+    who = str(
+        name or bulk.get("pending_name") or bulk.get("name") or "this profile"
+    ).strip()
     note_contact_skip(bulk, reason=reason, name=who)
     bulk["pending_name"] = who
     bulk["awaiting_send"] = False
