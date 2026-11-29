@@ -41,26 +41,28 @@ def test_send_arrow_ignores_keyboard_key_below_composer():
 
 def test_card_send_taps_arrow_when_keyboard_is_in_the_tree():
     st: dict = {}
-    for t in (DECK, DIRECT, DIRECT, TYPED_KB):
+    for t in (DECK, DIRECT, TYPED_KB):
         a = _p(t, st, target=1)
     assert a["fastpath_step"] == "yubo_card_send"
     assert (a["x"], a["y"]) == SEND_XY
 
 
-def test_two_unconfirmed_sends_stop_with_nothing_confirmed():
-    """Don't swipe a third card if Direct never left the box twice."""
+def test_unconfirmed_send_skips_card_and_keeps_going():
+    """After normal send retry, skip that card instead of stopping the run."""
     st: dict = {}
-    for t in (DECK, DIRECT, DIRECT, TYPED):
+    for t in (DECK, DIRECT, TYPED):
         _p(t, st, target=5)
     assert _p(TYPED, st, target=5)["fastpath_step"] == "yubo_card_send_retry"
     a = _p(TYPED, st, target=5)
-    assert a["fastpath_step"] == "yubo_card_close_sheet"
+    assert a["fastpath_step"] == "yubo_card_skip_current"
+    assert a["action"] == "press_button" and a.get("button") == "back"
     assert st["yubo_card"]["unconfirmed"] == 1 and st["yubo_card"]["sent"] == 0
+    assert st["yubo_card"]["skipped_n"] == 1
     _p(DECK, st, target=5)  # swipe first card
-    for t in (DECK2, DIRECT, DIRECT, TYPED):
+    for t in (DECK2, DIRECT, TYPED):
         _p(t, st, target=5)
     assert _p(TYPED, st, target=5)["fastpath_step"] == "yubo_card_send_retry"
     a = _p(TYPED, st, target=5)
-    assert a["action"] == "fail" and a["fastpath_step"] == "yubo_card_send_missed"
+    assert a["fastpath_step"] == "yubo_card_skip_current"
     assert st["yubo_card"]["sent"] == 0 and st["yubo_card"]["unconfirmed"] == 2
-    assert "nothing confirmed" in a["reason"]
+    assert st["yubo_card"]["skipped_n"] == 2

@@ -40,15 +40,14 @@ try:
         yubo_direct_sheet_action,
         yubo_on_deck,
     )
+    from messaging_skip_fallback import note_contact_skip
     from yubo_fixed_first_contact import (
-        _composer,
         _on_paywall,
         _send_right_of_composer,
         allowed_message,
         blast_selected,
         composer_text,
     )
-    from messaging_skip_fallback import note_contact_skip
 except ImportError:  # pragma: no cover
     from backend.dm_heuristics import (  # type: ignore
         DM_APP_PROFILES,
@@ -58,15 +57,14 @@ except ImportError:  # pragma: no cover
         yubo_direct_sheet_action,
         yubo_on_deck,
     )
+    from backend.messaging_skip_fallback import note_contact_skip  # type: ignore
     from backend.yubo_fixed_first_contact import (  # type: ignore
-        _composer,
         _on_paywall,
         _send_right_of_composer,
         allowed_message,
         blast_selected,
         composer_text,
     )
-    from backend.messaging_skip_fallback import note_contact_skip  # type: ignore
 
 PLANNER = "yubo_card_fixed_first_contact_no_llm_handoff"
 PKG = "co.yellw.yellowapp"
@@ -152,21 +150,14 @@ def _like_swipe(card: str, n: int) -> Dict[str, Any]:
 
 
 def _stop_if_sends_missed(yc: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """If Direct never left the box on 2 cards, stop — don't burn more."""
-    if int(yc.get("sent") or 0) == 0 and int(yc.get("unconfirmed") or 0) >= 2:
-        return _act(
-            "fail",
-            "yubo_card_send_missed",
-            "Direct send did not go — the text stayed in the box on 2 cards "
-            "(the send tap missed the up arrow, or a paywall blocked it). "
-            "Stopped, nothing confirmed.",
-        )
+    """Legacy helper kept for tests; skip-once replaces run-ending stops."""
     return None
 
 
 def _skip_current_card(
     yc: Dict[str, Any], st: Dict[str, Any], *, reason: str
 ) -> Dict[str, Any]:
+    """After normal retries fail, skip this card and keep messaging others."""
     card = str(yc.get("card") or yc.get("swiped_card") or "").strip()
     note_contact_skip(yc, reason=reason, name=card)
     yc["unconfirmed"] = int(yc.get("unconfirmed") or 0) + 1
@@ -174,8 +165,6 @@ def _skip_current_card(
     yc["waits"] = 0
     yc["send_retry"] = 0
     yc["typed_n"] = 0
-    yc["focus_tries"] = 0
-    yc["composer_focused"] = False
     bulk = st.setdefault("bulk_message_new", {})
     bulk["last_skip_reason"] = reason
     bulk["skipped_n"] = int(yc.get("skipped_n") or 0)
@@ -207,17 +196,6 @@ def plan_yubo_card_first_contact(
     text = allowed_message(message, state=st, store=yc)
     # keep bulk counters in step for the bench/progress readers
     st.setdefault("bulk_message_new", {})["done"] = sent
-
-    # Empty pick must never look "already typed" (empty box == empty text used
-    # to skip type and tap send with no message — #136 regression on phone).
-    if not str(text or "").strip():
-        st["messaging_skip_reason"] = "no saved templates"
-        return _act(
-            "done",
-            "yubo_card_no_saved_templates",
-            f"Yubo messaging skipped — no saved templates ({sent}/{cap})",
-            stopped_reason="no_saved_templates",
-        )
 
     if sent >= cap and phase == "open":
         return _act(
@@ -311,6 +289,7 @@ def plan_yubo_card_first_contact(
                     seconds=1.5,
                     delay_s=1.5,
                 )
+            # no sent signal after waits — skip this card, keep going
             try:
                 from mobilerun.dating.openers import clear_sticky_opener
             except ImportError:  # pragma: no cover
@@ -350,9 +329,6 @@ def plan_yubo_card_first_contact(
                 if sel and sel.get("action") == "tap"
                 else DIRECT_XY
             )
-            yc["focus_tries"] = 0
-            yc["typed_n"] = 0
-            yc["composer_focused"] = False
             return _act(
                 "tap",
                 "yubo_card_select_direct",
@@ -361,57 +337,25 @@ def plan_yubo_card_first_contact(
                 y=int(xy[1]),
             )
         yc["direct_tries"] = 0
-        # Always tap the EditText once after Direct before type. Prod
-        # task_32e93b45c713cba5 (29 Nov 04:47 UK, SHA d6363fce): cards 1–3
-        # typed with text_landed, card 4 skipped focus because the tree
-        # reported focused=True then input_text failed ("focus a text
-        # field"). Tree focus is not trustworthy after the Direct tile.
-        edit_xy = _composer(ui_tree)
-        if not edit_xy:
-            return _act(
-                "wait",
-                "yubo_card_wait_composer",
-                "Waiting for the Yubo Direct message box",
-                seconds=1.0,
-                delay_s=1.0,
-            )
         box = composer_text(ui_tree)
         if box.lower() != text.lower():
-            if not yc.get("composer_focused"):
-                focus_tries = int(yc.get("focus_tries") or 0) + 1
-                yc["focus_tries"] = focus_tries
-                if focus_tries > 2:
-                    return _skip_current_card(
-                        yc,
-                        st,
-                        reason="Yubo Direct box never took focus — skipped this card",
-                    )
-                yc["composer_focused"] = True
-                return _act(
-                    "tap",
-                    "yubo_card_focus_composer",
-                    "Focus the Yubo Direct box before typing",
-                    x=int(edit_xy[0]),
-                    y=int(edit_xy[1]),
-                )
+            # Normal retries first (2 type attempts); only then skip this card.
             if yc.get("typed_n", 0) >= 2:
                 return _skip_current_card(
                     yc,
                     st,
-                    reason=f"Yubo text never landed for {yc.get('card') or 'this card'} — skipped",
+                    reason=(
+                        f"Yubo text never landed for {yc.get('card') or 'this card'} "
+                        f"after 2 tries — skipped"
+                    ),
                 )
             yc["typed_n"] = int(yc.get("typed_n") or 0) + 1
-            # Keep focus_tries across focus-miss type errors so a stuck
-            # Direct box still skip-once after a few focus cycles instead
-            # of looping until max_steps (task_f922f155f0a3bf9a).
             return _act(
                 "type",
                 "yubo_card_type",
                 f"Type '{text}' in the Direct box",
                 text=text,
                 clear=True,
-                x=int(edit_xy[0]),
-                y=int(edit_xy[1]),
             )
         if blast_selected(ui_tree):  # belt and braces
             return _act(
@@ -490,8 +434,6 @@ def plan_yubo_card_first_contact(
         yc["cards"] = cards + 1
         yc["card"] = name
         yc["typed_n"] = 0
-        yc["focus_tries"] = 0
-        yc["composer_focused"] = False
         xy = _pill(ui_tree)
         return _act(
             "tap",

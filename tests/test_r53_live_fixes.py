@@ -137,7 +137,7 @@ def test_blind_type_unreachable_only_for_blind_compose():
     )
 
 
-def test_yubo_focus_retry_refunds_type_budget_on_focus_miss():
+def test_yubo_type_error_keeps_type_budget_for_skip_once():
     state = {
         "yubo_card": {"composer_focused": True, "typed_n": 2, "typed": True},
         "bulk_message_new": {"composer_focused": True, "type_tries": 1, "typed": True},
@@ -147,10 +147,10 @@ def test_yubo_focus_retry_refunds_type_budget_on_focus_miss():
     )
     assert state["yubo_card"]["composer_focused"] is False
     assert state["yubo_card"]["typed"] is False
-    assert state["yubo_card"]["typed_n"] == 1
+    assert state["yubo_card"]["typed_n"] == 2
     assert state["bulk_message_new"]["composer_focused"] is False
     assert state["bulk_message_new"]["typed"] is False
-    assert state["bulk_message_new"]["type_tries"] == 0
+    assert state["bulk_message_new"]["type_tries"] == 1
 
 
 # ── Executor guards ─────────────────────────────────────────────────────

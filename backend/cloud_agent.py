@@ -4621,82 +4621,27 @@ def execute_action(device_id: str, action: Dict[str, Any]) -> str:
             raise RuntimeError(str(guarded.get("reason") or "message text guard"))
         action.update(guarded)
         text = str(action.get("text") or "")
-
-        def _resolve_composer_xy() -> Optional[tuple]:
-            """Prefer planner composer xy (#138 working path), else live EditText.
-
-            Prod task_f922f155f0a3bf9a (post-#140): resolving live tree first
-            and falling back to the 'Send a message' label tapped the sheet
-            chrome instead of the Direct EditText, so every input_text failed
-            with focus miss and skip-once burned every card. Planner x,y comes
-            from editable nodes only — use that first; never tap sheet labels.
-            """
-            fx, fy = action.get("x"), action.get("y")
-            if fx is not None and fy is not None:
-                return (int(fx), int(fy))
-            try:
-                from dm_heuristics import (
-                    _tree_editable_center,
-                    _tree_id_center,
-                    _tree_node_center,
-                )
-            except ImportError:
-                from backend.dm_heuristics import (  # type: ignore
-                    _tree_editable_center,
-                    _tree_id_center,
-                    _tree_node_center,
-                )
-            tree = ""
-            try:
-                info = _fetch_ui_tree_retry(device_id, call_device, attempts=2)
-                tree = str(info.get("tree") or "")
-            except Exception:
-                tree = ""
-            c = (
-                _tree_editable_center(tree)
-                or _tree_node_center(
-                    tree,
-                    "Aa",
-                    "Type a message",
-                    "Message",
-                    "Say hello",
-                )
-                or _tree_id_center(
-                    tree,
-                    "com.whatsapp:id/entry",
-                    "id/entry",
-                    "textInput",
-                    "id/textInput",
-                )
-            )
-            if c:
-                return (int(c[0]), int(c[1]))
-            return None
-
-        def _tap_composer_focus(*, tag: str) -> bool:
-            c = _resolve_composer_xy()
-            if not c:
-                return False
-            try:
+        # Restore pre-#139 behavior for apps that pass composer xy (Tagged/FB).
+        # Yubo's last-good path (task_dab6f415fef4c7b5 on 6f9092ab) types with
+        # no planner Focus step and no forced live-tree resolve — do not invent
+        # a pre-tap when x/y are absent.
+        try:
+            fx = action.get("x")
+            fy = action.get("y")
+            if fx is not None and fy is not None and str(text or "").strip():
                 call_device(
                     device_id,
                     "tap",
-                    {"x": int(c[0]), "y": int(c[1])},
+                    {"x": int(fx), "y": int(fy)},
                     timeout_s=12,
                 )
-                time.sleep(0.5)
-                action["_pre_type_focus_xy"] = [int(c[0]), int(c[1])]
-                action["_pre_type_focus_tag"] = tag
-                logger.info("pre-type composer tap tag=%s xy=%s", tag, c)
-                return True
-            except Exception as focus_err:
-                logger.info("pre-type composer tap skipped (%s): %s", tag, focus_err)
-                return False
-
-        # Always try a live-tree EditText tap before the first input_text
-        # when we have a message body (Yubo Direct / Tagged / FB).
-        if str(text or "").strip():
-            _tap_composer_focus(tag="pre")
+                time.sleep(0.35)
+                action["_pre_type_focus_xy"] = [int(fx), int(fy)]
+        except Exception as focus_err:
+            logger.info(
+                "pre-type composer tap skipped: %s",
+                focus_err,
+            )
         # Device ACK is fast (typing may continue briefly). Cap wait well above
         # the old 20s wall that caused offline_streak after chunked SET_TEXT.
         last_err: Optional[Exception] = None
@@ -4725,17 +4670,62 @@ def execute_action(device_id: str, action: Dict[str, Any]) -> str:
                 focus_miss = "focus a text field" in low or "input_text failed" in low
                 if not focus_miss or attempt >= 2:
                     raise
-                # Re-snapshot → tap live EditText → retry (max 2 recoveries)
-                if not _tap_composer_focus(tag=f"retry{attempt + 1}"):
+                # Re-snapshot → tap editable / known ids → retry (max 2 recoveries)
+                try:
+                    info = _fetch_ui_tree_retry(device_id, call_device, attempts=2)
+                    tree = str(info.get("tree") or "")
+                    try:
+                        from dm_heuristics import (
+                            _tree_editable_center,
+                            _tree_id_center,
+                            _tree_node_center,
+                        )
+                    except ImportError:
+                        from backend.dm_heuristics import (  # type: ignore
+                            _tree_editable_center,
+                            _tree_id_center,
+                            _tree_node_center,
+                        )
+                    c = (
+                        _tree_editable_center(tree)
+                        or _tree_id_center(
+                            tree,
+                            "com.whatsapp:id/search_input",
+                            "com.whatsapp:id/search_bar_inner_layout",
+                            "com.whatsapp:id/entry",
+                            "com.whatsapp:id/search_src_text",
+                            "id/search_input",
+                            "id/search_bar_inner_layout",
+                            "id/entry",
+                            "id/search_src_text",
+                        )
+                        or _tree_node_center(
+                            tree,
+                            "Ask Meta AI or Search",
+                            "Search",
+                            "Type a message",
+                            "Message",
+                        )
+                    )
+                    if not c:
+                        raise
+                    call_device(
+                        device_id,
+                        "tap",
+                        {"x": int(c[0]), "y": int(c[1])},
+                        timeout_s=12,
+                    )
+                    time.sleep(0.45)
+                    action["_refocus_attempt"] = attempt + 1
+                    action["_refocus_xy"] = [int(c[0]), int(c[1])]
+                    logger.info(
+                        "input_text refocus attempt=%s xy=%s after %s",
+                        attempt + 1,
+                        c,
+                        te,
+                    )
+                except Exception:
                     raise te from te
-                action["_refocus_attempt"] = attempt + 1
-                action["_refocus_xy"] = list(action.get("_pre_type_focus_xy") or [])
-                logger.info(
-                    "input_text refocus attempt=%s xy=%s after %s",
-                    attempt + 1,
-                    action.get("_refocus_xy"),
-                    te,
-                )
         if last_err is not None:
             raise last_err
         if isinstance(raw, dict):
@@ -6970,10 +6960,9 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
                     or [action.get("x"), action.get("y")],
                     err[:160],
                 )
-                # Yubo: tree said focused but input_text still failed
-                # (task_32e93b45c713cba5 card 4 / task_f922f155f0a3bf9a).
-                # Force a composer re-tap next tick and refund typed_n so
-                # focus misses do not trip skip-once before a real type.
+                # Clear optional composer_focused flags if present. Do not
+                # refund typed_n — genuine failed type attempts must still
+                # count toward skip-once after normal retries.
                 _reset_compose_focus_after_type_error(state, err_l)
             if not _dating_fixed_no_llm(job, instruction, action, state):
                 state["_bulk_llm_handoff"] = True
@@ -7667,12 +7656,10 @@ def _blind_type_unreachable(action: Dict[str, Any], err_l: str) -> bool:
 
 
 def _reset_compose_focus_after_type_error(state: Dict[str, Any], err_l: str) -> None:
-    """Force a fresh composer tap next tick; do not burn type budget on focus miss.
+    """Clear optional focus flags after a type exec error; keep type budgets.
 
-    Prod task_f922f155f0a3bf9a: after #140 stopped refunding typed_n, two
-    focus-miss type errors hit typed_n>=2 and skip-once abandoned every
-    card with zero Typed steps. Refund only on focus/input_text misses so
-    genuine empty-box / send failures still skip once and move on.
+    Yubo's restored path has no composer_focused gate. typed_n / type_tries
+    must keep counting so skip-once only fires after genuine exhausted retries.
     """
     if "focus a text field" not in err_l and "input_text failed" not in err_l:
         return
@@ -7680,14 +7667,9 @@ def _reset_compose_focus_after_type_error(state: Dict[str, Any], err_l: str) -> 
         blob = state.get(key)
         if not isinstance(blob, dict):
             continue
-        blob["composer_focused"] = False
+        if "composer_focused" in blob:
+            blob["composer_focused"] = False
         blob["typed"] = False
-        n = int(blob.get("typed_n") or blob.get("type_tries") or 0)
-        if n > 0:
-            if "typed_n" in blob:
-                blob["typed_n"] = n - 1
-            if "type_tries" in blob:
-                blob["type_tries"] = max(0, int(blob.get("type_tries") or 0) - 1)
         state[key] = blob
 
 
