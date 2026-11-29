@@ -7015,9 +7015,7 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
                 # n=3/13/23 → wait_sent×3 → skip). Roll back so the next
                 # tick re-emits yubo_card_send while text is still in the box.
                 fp_soft = str(
-                    action.get("fastpath_step")
-                    or action.get("_fastpath_step")
-                    or ""
+                    action.get("fastpath_step") or action.get("_fastpath_step") or ""
                 ).lower()
                 if fp_soft in ("yubo_card_send", "yubo_card_send_retry"):
                     yc_soft = state.get("yubo_card")
