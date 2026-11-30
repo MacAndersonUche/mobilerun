@@ -4687,6 +4687,8 @@ RUNNER_EXECUTABLE_ACTIONS = frozenset(
         "noop",
         "open_app",
         "start_app",
+        "force_stop",
+        "am_force_stop",
         "done",
         "fail",
     }
@@ -5076,6 +5078,15 @@ def execute_action(device_id: str, action: Dict[str, Any]) -> str:
             action["_via"] = raw.get("via")
         return f"IME action {action_name}"
     if kind in ("ensure_ime", "switch_ime"):
+        # Yubo last-resort restart: full Portal ensure + #156 picker fallback
+        if action.get("_yubo_portal_ime_full"):
+            try:
+                _ensure_yubo_portal_ime(device_id, call_device, action)
+                via = str(action.get("_yubo_ime_via") or "ensure_ime")
+                return f"Re-ensured Portal MacAuto IME via={via}"
+            except Exception as e:
+                action["_ime"] = {"ok": False, "error": str(e)}
+                raise
         try:
             raw = call_device(device_id, "ensure_ime", {}, timeout_s=5)
             if isinstance(raw, dict):
@@ -5089,6 +5100,19 @@ def execute_action(device_id: str, action: Dict[str, Any]) -> str:
         except Exception as e:
             action["_ime"] = {"ok": False, "error": str(e), "fallback": "a11y"}
             return f"IME ensure skipped ({e}) — a11y SET_TEXT fallback"
+    if kind in ("force_stop", "am_force_stop"):
+        pkg = str(action.get("package") or "").strip()
+        app = str(action.get("app") or "").strip()
+        raw = call_device(
+            device_id,
+            "force_stop",
+            {"package": pkg or None, "app": app or None},
+            timeout_s=15,
+        )
+        if isinstance(raw, dict):
+            action["_force_stop"] = raw
+            pkg = str(raw.get("package") or pkg)
+        return f"force-stop {pkg or app or 'app'}"
     if kind == "restore_ime":
         raw = call_device(device_id, "restore_ime", {}, timeout_s=15)
         if isinstance(raw, dict):
@@ -6242,15 +6266,44 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
         ):
             # r26: hand off to LLM instead of hard-fail (Hily liked-you loop)
             if _is_fixed_swipe_action(action) or _fixed_swipe_run(instruction, state):
-                # r43: fixed runs stop with a clear reason, never LLM.
-                state["same_decision_n"] = 0
-                state["last_decision_key"] = None
-                kind = "fail"
-                reason = (
-                    f"Fixed swipe stuck: same step ×{MAX_SAME_DECISION} "
-                    f"({decision_key[:80]}) — stop, not on deck"
-                )
-                action = {"action": "fail", "reason": reason}
+                # Yubo: last-resort force-stop + cold relaunch + Portal IME
+                # instead of same-step×3 fail (Go Public / open_send loops).
+                yubo_restart = None
+                if _instruction_is_yubo(instruction):
+                    try:
+                        from yubo_card_first_contact import (
+                            begin_yubo_last_resort_restart,
+                        )
+                    except ImportError:
+                        from backend.yubo_card_first_contact import (  # type: ignore
+                            begin_yubo_last_resort_restart,
+                        )
+                    yc = state.setdefault("yubo_card", {})
+                    if isinstance(yc, dict):
+                        yubo_restart = begin_yubo_last_resort_restart(
+                            yc,
+                            state,
+                            reason=(
+                                f"same step ×{MAX_SAME_DECISION} "
+                                f"({decision_key[:60]})"
+                            ),
+                        )
+                if yubo_restart is not None:
+                    action = yubo_restart
+                    kind = str(action.get("action") or "force_stop")
+                    reason = str(action.get("reason") or "")
+                    state["same_decision_n"] = 0
+                    state["last_decision_key"] = None
+                else:
+                    # r43: fixed runs stop with a clear reason, never LLM.
+                    state["same_decision_n"] = 0
+                    state["last_decision_key"] = None
+                    kind = "fail"
+                    reason = (
+                        f"Fixed swipe stuck: same step ×{MAX_SAME_DECISION} "
+                        f"({decision_key[:80]}) — stop, not on deck"
+                    )
+                    action = {"action": "fail", "reason": reason}
             else:
                 state["_bulk_llm_handoff"] = True
                 state["force_vision_once"] = True

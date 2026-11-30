@@ -1398,6 +1398,8 @@ class BackendClient(private val context: Context) {
                 val needsA11y = command !in setOf(
                     "open_app",
                     "start_app",
+                    "force_stop",
+                    "am_force_stop",
                     "get_device_info",
                     "get_ui_tree",
                     "screenshot",
@@ -1590,6 +1592,33 @@ class BackendClient(private val context: Context) {
                         mapOf(
                             "ok" to ok,
                             "bound" to PermissionStatus.isAccessibilityBound(),
+                            "timing" to mapOf(
+                                "ack_ms" to (SystemClock.elapsedRealtime() - t0),
+                            ),
+                        )
+                    }
+                    "force_stop", "am_force_stop" -> {
+                        // Last-resort Yubo recovery only (cloud planner). Not used
+                        // at job start or per swipe — clears warm-resume chrome.
+                        val pkg = (params?.get("package") as? String)
+                            ?.trim()
+                            .orEmpty()
+                            .ifBlank {
+                                (params?.get("app") as? String)?.let { label ->
+                                    resolvePackageName(
+                                        label.lowercase().removePrefix("open ").trim(),
+                                        null,
+                                    )
+                                }.orEmpty()
+                            }
+                        if (pkg.isBlank() || !pkg.contains('.')) {
+                            throw Exception("force_stop needs a package name")
+                        }
+                        val ok = forceStopPackage(pkg)
+                        sendAgentEvent(null, null, "force_stop", "force_stop($pkg) ok=$ok")
+                        mapOf(
+                            "ok" to ok,
+                            "package" to pkg,
                             "timing" to mapOf(
                                 "ack_ms" to (SystemClock.elapsedRealtime() - t0),
                             ),
@@ -2429,6 +2458,32 @@ class BackendClient(private val context: Context) {
             pkg,
         ) ?: pkg?.takeIf { it.contains('.') } ?: app
         return SecureFolderLaunch(resolved, true, needsFp, wait)
+    }
+
+    /** Best-effort ``am force-stop`` for last-resort app restart (Yubo). */
+    private fun forceStopPackage(pkg: String): Boolean {
+        return try {
+            val proc = Runtime.getRuntime().exec(arrayOf("am", "force-stop", pkg))
+            val code = proc.waitFor()
+            if (code == 0) {
+                true
+            } else {
+                Log.w(tag, "am force-stop $pkg exit=$code")
+                // Fallback: kill background processes (softer; may no-op for FG)
+                try {
+                    val am = context.getSystemService(Context.ACTIVITY_SERVICE)
+                        as android.app.ActivityManager
+                    am.killBackgroundProcesses(pkg)
+                    true
+                } catch (e: Exception) {
+                    Log.w(tag, "killBackgroundProcesses $pkg failed: ${e.message}")
+                    false
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(tag, "forceStopPackage $pkg failed: ${e.message}")
+            false
+        }
     }
 
     private fun openAppByNameOrPackage(app: String, pkg: String?): String? {
