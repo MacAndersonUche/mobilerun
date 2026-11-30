@@ -1741,20 +1741,19 @@ async def get_task_status(
         st = job.get("state") or {}
         # Timeout stale running jobs on read
         if status == "running":
-            created = job.get("created_at")
+            created = job.get("started_at") or job.get("created_at")
             try:
-                from cloud_agent import TASK_TIMEOUT_S
+                from cloud_agent import job_task_wall_timeout_error
             except ImportError:
-                from backend.cloud_agent import TASK_TIMEOUT_S  # type: ignore
+                from backend.cloud_agent import (  # type: ignore
+                    job_task_wall_timeout_error,
+                )
             timed_out = False
-            if isinstance(created, (int, float)) and (
-                time.time() - float(created) > TASK_TIMEOUT_S
-            ):
+            wall_err = job_task_wall_timeout_error(job)
+            if wall_err:
                 status = "failed"
                 job["status"] = "failed"
-                job["error"] = (
-                    job.get("error") or f"Task timed out after {TASK_TIMEOUT_S}s"
-                )
+                job["error"] = job.get("error") or wall_err
                 timed_out = True
             else:
                 # Idle + no-UI-progress walls on read path (r23: hung jobs

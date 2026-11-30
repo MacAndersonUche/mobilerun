@@ -44,6 +44,8 @@ def _fp(action: Dict[str, Any], step: str) -> Dict[str, Any]:
 
 PLANNER = "facebook_dating_fixed_first_contact_no_llm_handoff"
 DAILY_CAP = 50
+# Consecutive unconfirmed sends (after 3 waits each) before failing the job.
+MAX_UNCONFIRMED_STREAK = 3
 # Mac's exact photo-comment text (t254u).
 PHOTO_COMMENT_TEXT = "hi miss you look beautiful"
 MESSAGE_BANK = (
@@ -670,6 +672,7 @@ def plan_facebook_dating_fixed_first_contact(
             bulk.pop("closing", None)
             bulk["pending_count"] = False
             bulk["confirm_tries"] = 0
+            bulk["unconfirmed_streak"] = 0
             _clear_stuck_text(bulk)
             st["bulk_message_new"] = bulk
             if done >= cap:
@@ -706,22 +709,41 @@ def plan_facebook_dating_fixed_first_contact(
                     "fb_dating_fc_wait_confirm",
                 )
             # Same card or still ambiguous after waits: do not count.
+            # Skip this person and continue toward the target (unless a
+            # streak of unconfirmed sends suggests the flow is broken).
+            who = str(bulk.get("pending_name") or bulk.get("name") or "")
             bulk["awaiting_send"] = False
             bulk["pending_count"] = False
+            bulk["confirm_tries"] = 0
+            bulk["counted_this_send"] = False
             bulk.pop("just_sent", None)
             bulk.pop("closing", None)
+            _clear_stuck_text(bulk)
+            streak = int(bulk.get("unconfirmed_streak") or 0) + 1
+            bulk["unconfirmed_streak"] = streak
             st["bulk_message_new"] = bulk
-            return _fp(
-                {
-                    "action": "fail",
-                    "reason": (
-                        f"Facebook Dating send was not confirmed — stop, "
-                        f"will not count it ({planner})"
-                    ),
-                    "planner": planner,
-                    "llm_provider": None,
-                },
-                "fb_dating_fc_not_confirmed",
+            if streak >= MAX_UNCONFIRMED_STREAK:
+                return _fp(
+                    {
+                        "action": "fail",
+                        "reason": (
+                            f"Facebook Dating send was not confirmed "
+                            f"{streak} times in a row — stop, "
+                            f"will not count it ({planner})"
+                        ),
+                        "planner": planner,
+                        "llm_provider": None,
+                    },
+                    "fb_dating_fc_not_confirmed",
+                )
+            return _skip_current_profile(
+                bulk,
+                name=who,
+                reason=(
+                    f"Facebook Dating send was not confirmed — skip, "
+                    f"will not count it ({planner})"
+                ),
+                planner=planner,
             )
     if not _on_comment_sheet(ui_tree) and not (
         bulk.get("awaiting_send") or bulk.get("just_sent") or bulk.get("pending_count")

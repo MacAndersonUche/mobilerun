@@ -8,6 +8,7 @@ from backend.bulk_bench_heuristics import parse_bulk_goal, plan_bulk_bench
 from backend.facebook_dating_fixed_first_contact import (
     DAILY_CAP,
     LIKE_XY,
+    MAX_UNCONFIRMED_STREAK,
     PHOTO_COMMENT_TEXT,
     SEND_XY,
     plan_facebook_dating_fixed_first_contact,
@@ -468,3 +469,181 @@ def test_type_failure_skips_profile_and_marks_name():
     assert act["fastpath_step"] == "fb_dating_fc_skip_current"
     assert "Ava" in st["bulk_message_new"]["skip_names"]
     assert st["bulk_message_new"]["last_skip_reason"] == "type_failed"
+
+
+def _blank_after_send_tree() -> str:
+    return (
+        '<hierarchy packages="com.facebook.katana">'
+        '<w p="com.facebook.katana"><n t="x" xy="5,5"/></w></hierarchy>'
+    )
+
+
+def test_unconfirmed_send_skips_card_and_continues_not_fail():
+    """After 3 confirm waits, skip the person (don't count) instead of failing."""
+    blank = _blank_after_send_tree()
+    st = {
+        "bulk_message_new": {
+            "done": 10,
+            "awaiting_send": True,
+            "pending_count": True,
+            "pending_name": "Meghan",
+            "counted_this_send": False,
+            "confirm_tries": 3,
+            "unconfirmed_streak": 0,
+            "text": "good evening beautiful",
+            "skip_names": [],
+            "sent_names": [],
+        }
+    }
+    act = plan_facebook_dating_fixed_first_contact(
+        "send 20 first contact messages on facebook dating",
+        blank,
+        ["Facebook Dating Send"],
+        state=st,
+        dry_run=False,
+        message="good evening beautiful",
+        target=20,
+    )
+    bulk = st["bulk_message_new"]
+    assert act["action"] == "press_button"
+    assert act["button"] == "back"
+    assert act["fastpath_step"] == "fb_dating_fc_skip_current"
+    assert bulk["done"] == 10  # not counted
+    assert "Meghan" not in (bulk.get("sent_names") or [])
+    assert "Meghan" in (bulk.get("skip_names") or [])
+    assert bulk["unconfirmed_streak"] == 1
+    assert bulk.get("awaiting_send") is False
+
+
+def test_unconfirmed_send_skip_avoids_double_message_same_person():
+    blank = _blank_after_send_tree()
+    lib = {
+        "templates": [
+            {
+                "id": "t1",
+                "text": "good evening beautiful",
+                "enabled": True,
+                "bucket": "evening",
+            }
+        ]
+    }
+    st = {
+        "opener_library": lib,
+        "bulk_message_new": {
+            "done": 5,
+            "awaiting_send": True,
+            "pending_count": True,
+            "pending_name": "Meghan",
+            "counted_this_send": False,
+            "confirm_tries": 3,
+            "text": "good evening beautiful",
+            "skip_names": [],
+            "sent_names": [],
+        },
+    }
+    plan_facebook_dating_fixed_first_contact(
+        "send 20 first contact messages on facebook dating",
+        blank,
+        ["Facebook Dating Send"],
+        state=st,
+        dry_run=False,
+        message="good evening beautiful",
+        target=20,
+    )
+    assert "Meghan" in (st["bulk_message_new"].get("skip_names") or [])
+    # Same name on the deck again → No Thanks / skip path, never send
+    deck = (
+        '<hierarchy packages="com.facebook.katana"><w p="com.facebook.katana" a="1">'
+        '<n t="Meghan, 28" xy="200,200" b="[40,160][400,260]" />'
+        '<n d="No, Thanks" c="1" xy="340,2116" b="[250,2050][430,2180]" />'
+        '<n d="Like" c="1" xy="739,2116" b="[650,2050][830,2180]" />'
+        '<n d="Profile picture" xy="540,723" b="[0,75][1080,1371]" />'
+        "</w></hierarchy>"
+    )
+    act2 = plan_facebook_dating_fixed_first_contact(
+        "send 20 first contact messages on facebook dating",
+        deck,
+        ["Skip Meghan"],
+        state=st,
+        dry_run=False,
+        message="good evening beautiful",
+        target=20,
+    )
+    assert act2["fastpath_step"] in (
+        "fb_dating_fc_skip_pass",
+        "fb_dating_fc_skip_back",
+        "fb_dating_fc_skip_current",
+    )
+    assert act2.get("action") != "type"
+    assert st["bulk_message_new"]["done"] == 5
+
+
+def test_three_unconfirmed_sends_in_a_row_still_fails():
+    blank = _blank_after_send_tree()
+    st = {
+        "bulk_message_new": {
+            "done": 2,
+            "awaiting_send": True,
+            "pending_count": True,
+            "pending_name": "Riley",
+            "counted_this_send": False,
+            "confirm_tries": 3,
+            "unconfirmed_streak": MAX_UNCONFIRMED_STREAK - 1,
+            "text": "good evening beautiful",
+            "skip_names": ["Meghan", "Ava"],
+            "sent_names": [],
+        }
+    }
+    act = plan_facebook_dating_fixed_first_contact(
+        "send 20 first contact messages on facebook dating",
+        blank,
+        ["Facebook Dating Send"],
+        state=st,
+        dry_run=False,
+        message="good evening beautiful",
+        target=20,
+    )
+    assert act["action"] == "fail"
+    assert act["fastpath_step"] == "fb_dating_fc_not_confirmed"
+    assert "in a row" in (act.get("reason") or "")
+    assert st["bulk_message_new"]["done"] == 2
+    assert st["bulk_message_new"]["unconfirmed_streak"] == MAX_UNCONFIRMED_STREAK
+
+
+def test_confirmed_send_resets_unconfirmed_streak():
+    # Next card after send (different name) counts as confirmed
+    tree = (
+        '<hierarchy packages="com.facebook.katana"><w p="com.facebook.katana" a="1">'
+        '<n t="Jordan, 26" xy="200,200" b="[40,160][400,260]" />'
+        '<n d="No, Thanks" c="1" xy="340,2116" b="[250,2050][430,2180]" />'
+        '<n d="Like" c="1" xy="739,2116" b="[650,2050][830,2180]" />'
+        '<n d="Profile picture" xy="540,723" b="[0,75][1080,1371]" />'
+        "</w></hierarchy>"
+    )
+    st = {
+        "bulk_message_new": {
+            "done": 4,
+            "awaiting_send": True,
+            "pending_count": True,
+            "pending_name": "Meghan",
+            "counted_this_send": False,
+            "unconfirmed_streak": 2,
+            "text": "good evening beautiful",
+            "sent_names": [],
+            "skip_names": [],
+        }
+    }
+    act = plan_facebook_dating_fixed_first_contact(
+        "send 20 first contact messages on facebook dating",
+        tree,
+        ["Facebook Dating Send"],
+        state=st,
+        dry_run=False,
+        message="good evening beautiful",
+        target=20,
+    )
+    bulk = st["bulk_message_new"]
+    assert bulk["done"] == 5
+    assert bulk["unconfirmed_streak"] == 0
+    assert "Meghan" in (bulk.get("sent_names") or [])
+    assert act.get("action") != "fail"
