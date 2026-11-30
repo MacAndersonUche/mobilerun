@@ -171,10 +171,88 @@ def _tree_has_yubo_package(tree: str) -> bool:
     return bool(pkgs and PKG in pkgs.group(1))
 
 
+def _norm_opener(text: str) -> str:
+    """Whitespace + curly-quote normalisation for exact Direct-box compare."""
+    s = (text or "").strip()
+    s = (
+        s.replace("\u2018", "'")
+        .replace("\u2019", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+    )
+    s = re.sub(r"\s+", " ", s)
+    return s.lower()
+
+
+def _shortest_alternate_opener(yc: Dict[str, Any], st: Dict[str, Any]) -> Optional[str]:
+    """Pick a different saved template — prefer shortest for the current slot.
+
+    Saved library only. Never MESSAGE_BANK / file defaults. Updates sticky
+    ``yc['text']`` / ``template_id`` on success.
+    """
+    try:
+        from mobilerun.dating.openers import (
+            bucket_for_local_time,
+            clear_sticky_opener,
+            library_from_saved,
+        )
+    except ImportError:  # pragma: no cover
+        from dating.openers import (  # type: ignore
+            bucket_for_local_time,
+            clear_sticky_opener,
+            library_from_saved,
+        )
+
+    lib = library_from_saved(
+        st.get("opener_library") if isinstance(st.get("opener_library"), dict) else None
+    )
+    if not lib.active_templates():
+        return None
+    bucket = bucket_for_local_time()
+    cur_id = str(yc.get("template_id") or "").strip()
+    cur_text = _norm_opener(str(yc.get("text") or ""))
+
+    def _ok(t: Any) -> bool:
+        tid = str(getattr(t, "id", "") or "")
+        tx = _norm_opener(str(getattr(t, "text", "") or ""))
+        if not tx:
+            return False
+        if cur_id and tid == cur_id:
+            return False
+        if cur_text and tx == cur_text:
+            return False
+        return True
+
+    active = [t for t in lib.active_templates() if _ok(t)]
+    pool = [t for t in active if getattr(t, "bucket", "any") in (bucket, "any")]
+    if not pool:
+        pool = active
+    if not pool:
+        return None
+    pool.sort(key=lambda t: (len(str(t.text or "").strip()), str(t.id or "")))
+    best = pool[0]
+    clear_sticky_opener(yc)
+    yc["text"] = str(best.text or "").strip()
+    yc["template_id"] = str(best.id or "")
+    yc["bucket"] = str(best.bucket or "any")
+    if isinstance(st, dict):
+        st["last_opener_template_id"] = yc["template_id"]
+        st["last_opener_bucket"] = yc.get("bucket")
+    return yc["text"]
+
+
 def _skip_current_card(
-    yc: Dict[str, Any], st: Dict[str, Any], *, reason: str
+    yc: Dict[str, Any],
+    st: Dict[str, Any],
+    *,
+    reason: str,
+    ui_tree: str = "",
 ) -> Dict[str, Any]:
-    """After normal retries fail, skip this card and keep messaging others."""
+    """After normal retries fail, skip this card and keep messaging others.
+
+    When already on the People deck (sheet closed), do NOT press Back —
+    that exits Yubo to the launcher (task_20607453a4ac6bf5).
+    """
     card = str(yc.get("card") or yc.get("swiped_card") or "").strip()
     note_contact_skip(yc, reason=reason, name=card)
     yc["unconfirmed"] = int(yc.get("unconfirmed") or 0) + 1
@@ -182,6 +260,7 @@ def _skip_current_card(
     yc["waits"] = 0
     yc["send_retry"] = 0
     yc["typed_n"] = 0
+    yc["rotated_opener"] = False
     # Never-landed / send-miss skips used to keep store['text'] sticky, so a
     # long opener that only partially lands (task_5b248fbf5f72ac06 cards 8+)
     # poisoned every later card. Clear so the next card picks a fresh line.
@@ -193,6 +272,20 @@ def _skip_current_card(
     bulk = st.setdefault("bulk_message_new", {})
     bulk["last_skip_reason"] = reason
     bulk["skipped_n"] = int(yc.get("skipped_n") or 0)
+    on_deck = (
+        bool(ui_tree)
+        and yubo_on_deck(ui_tree, _log=False)
+        and (not on_send_sheet(ui_tree))
+    )
+    if on_deck:
+        return _act(
+            "wait",
+            "yubo_card_skip_current",
+            f"Skip {card or 'this card'} after messaging failure — "
+            f"already on deck, swipe next",
+            seconds=0.35,
+            delay_s=0.35,
+        )
     return _act(
         "press_button",
         "yubo_card_skip_current",
@@ -259,11 +352,11 @@ def plan_yubo_card_first_contact(
 
     # ---- waiting for the sent signal ----
     if phase == "awaiting_sent":
-        box = composer_text(ui_tree).lower() if sheet else ""
-        # r48: Yubo's sent signal for a Direct to a card is the sheet closing
-        # back to the deck (19 Nov map; 24 Nov 10:28 job: 4 sends, the sheet
-        # closed every time, none counted, waits tripped stuck-Back). The
-        # sheet still open with an empty box also means it went.
+        box_raw = composer_text(ui_tree) if sheet else ""
+        box = _norm_opener(box_raw)
+        want_n = _norm_opener(text)
+        # r48 / #152: sheet closing back to the deck (or empty Direct box)
+        # counts as sent — Yubo rarely shows a persistent toast on the card.
         closed_to_deck = not sheet and yubo_on_deck(ui_tree, _log=False)
         if (
             (sent_seen(ui_tree, text) and not box)
@@ -280,7 +373,7 @@ def plan_yubo_card_first_contact(
                 from dating.openers import clear_sticky_opener  # type: ignore
             clear_sticky_opener(yc)
             phase = "swipe"
-        elif sheet and box == text.lower():
+        elif sheet and box == want_n:
             tries = int(yc.get("send_retry") or 0)
             if tries < 1 and not blast_selected(ui_tree):
                 yc["send_retry"] = tries + 1
@@ -293,15 +386,11 @@ def plan_yubo_card_first_contact(
                         x=int(xy[0]),
                         y=int(xy[1]),
                     )
-            try:
-                from mobilerun.dating.openers import clear_sticky_opener
-            except ImportError:  # pragma: no cover
-                from dating.openers import clear_sticky_opener  # type: ignore
-            clear_sticky_opener(yc)
             return _skip_current_card(
                 yc,
                 st,
                 reason="Yubo Direct text stayed in the box after send — skipped this card",
+                ui_tree=ui_tree,
             )
         else:
             w = int(yc.get("waits") or 0) + 1
@@ -315,15 +404,11 @@ def plan_yubo_card_first_contact(
                     delay_s=1.5,
                 )
             # no sent signal after waits — skip this card, keep going
-            try:
-                from mobilerun.dating.openers import clear_sticky_opener
-            except ImportError:  # pragma: no cover
-                from dating.openers import clear_sticky_opener  # type: ignore
-            clear_sticky_opener(yc)
             return _skip_current_card(
                 yc,
                 st,
                 reason="Yubo Direct send was not confirmed — skipped this card",
+                ui_tree=ui_tree,
             )
 
     # ---- the send sheet ----
@@ -363,16 +448,33 @@ def plan_yubo_card_first_contact(
             )
         yc["direct_tries"] = 0
         box = composer_text(ui_tree)
-        if box.lower() != text.lower():
-            # Normal retries first (2 type attempts); only then skip this card.
+        # Exact EditText readback required before send — never 12-char
+        # text_landed / focus=compose alone (Mac watched empty box on Lou/Amelia).
+        if _norm_opener(box) != _norm_opener(text):
+            # 2 type attempts on sticky; then one shorter alternate (saved
+            # templates only); then skip-once. Suffix finish happens in
+            # cloud_agent._yubo_finish_partial_type (humanize only).
             if yc.get("typed_n", 0) >= 2:
+                if not yc.get("rotated_opener"):
+                    alt = _shortest_alternate_opener(yc, st)
+                    if alt:
+                        yc["rotated_opener"] = True
+                        yc["typed_n"] = 1
+                        return _act(
+                            "type",
+                            "yubo_card_type_rotate",
+                            f"Partial type — try shorter opener '{alt}'",
+                            text=alt,
+                            clear=True,
+                        )
                 return _skip_current_card(
                     yc,
                     st,
                     reason=(
                         f"Yubo text never landed for {yc.get('card') or 'this card'} "
-                        f"after 2 tries — skipped"
+                        f"after retries — skipped"
                     ),
+                    ui_tree=ui_tree,
                 )
             yc["typed_n"] = int(yc.get("typed_n") or 0) + 1
             return _act(
@@ -461,6 +563,7 @@ def plan_yubo_card_first_contact(
         yc["cards"] = cards + 1
         yc["card"] = name
         yc["typed_n"] = 0
+        yc["rotated_opener"] = False
         xy = _pill(ui_tree)
         return _act(
             "tap",
