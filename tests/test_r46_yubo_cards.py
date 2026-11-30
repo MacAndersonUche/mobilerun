@@ -235,7 +235,11 @@ def test_partial_composer_retypes_like_0041_then_skips():
 
 
 def test_chats_screen_goes_to_deck_tab_not_conversations():
-    a = _p(CHATS, {})
+    st: dict = {}
+    a = _p(CHATS, st)
+    # No Send-a-message CTA → short settle once, then People deck tab
+    assert a["fastpath_step"] == "yubo_card_open_settle"
+    a = _p(CHATS, st)
     assert a["fastpath_step"] == "yubo_card_deck_tab" and _xy(a) == DECK_TAB_XY
 
 

@@ -41,6 +41,7 @@ try:
         _parse_compact_nodes,
         yubo_deck_card_name,
         yubo_direct_sheet_action,
+        yubo_has_send_cta,
         yubo_on_deck,
     )
     from messaging_skip_fallback import note_contact_skip
@@ -58,6 +59,7 @@ except ImportError:  # pragma: no cover
         _parse_compact_nodes,
         yubo_deck_card_name,
         yubo_direct_sheet_action,
+        yubo_has_send_cta,
         yubo_on_deck,
     )
     from backend.messaging_skip_fallback import note_contact_skip  # type: ignore
@@ -508,8 +510,16 @@ def plan_yubo_card_first_contact(
     # ---- the deck ----
     # Require Yubo in packages= so home-screen icons (Dunelm, etc.) are not
     # treated as People cards when FG briefly leaves the app.
-    if yubo_on_deck(ui_tree, _log=False) and _tree_has_yubo_package(ui_tree):
+    # Belt-and-braces: never open_send without the Send-a-message CTA
+    # (task_1da13e7453bcc4d4 Go Public chrome looked like a card).
+    on_deck = (
+        yubo_on_deck(ui_tree, _log=False)
+        and _tree_has_yubo_package(ui_tree)
+        and yubo_has_send_cta(ui_tree)
+    )
+    if on_deck:
         yc["recover"] = 0
+        yc["open_settle_done"] = True
         name = yubo_deck_card_name(ui_tree) or ""
         if phase in ("swipe", "awaiting_sent"):
             yc["phase"] = "await_next"
@@ -573,7 +583,20 @@ def plan_yubo_card_first_contact(
             y=xy[1],
         )
 
-    # ---- elsewhere (Chat list, a conversation, another app) → deck tab ----
+    # ---- elsewhere (Chat list, Go Public, conversation, another app) ----
+    # Workflow FB→Yubo often lands on a non-deck shell (no CTA). Settle once
+    # before burning recover taps on the deck tab.
+    pkgs = re.search(r'packages="([^"]*)"', ui_tree or "")
+    in_yubo = bool(pkgs and PKG in pkgs.group(1)) or _tree_has_yubo_package(ui_tree)
+    if in_yubo and not yubo_has_send_cta(ui_tree) and not yc.get("open_settle_done"):
+        yc["open_settle_done"] = True
+        return _act(
+            "wait",
+            "yubo_card_open_settle",
+            "Yubo opened — wait for the People deck Send a message pill",
+            seconds=1.2,
+            delay_s=1.2,
+        )
     n = int(yc.get("recover") or 0) + 1
     yc["recover"] = n
     if n > MAX_RECOVER:
@@ -582,8 +605,8 @@ def plan_yubo_card_first_contact(
             "yubo_card_lost",
             f"Could not get back to the Yubo deck after {MAX_RECOVER} tries",
         )
-    pkgs = re.search(r'packages="([^"]*)"', ui_tree or "")
     if (ui_tree or "").strip() and pkgs and PKG not in pkgs.group(1):
+        yc["open_settle_done"] = False
         return _act(
             "open_app", "yubo_card_open_app", "Open Yubo", app="Yubo", package=PKG
         )

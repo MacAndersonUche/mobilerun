@@ -2257,7 +2257,8 @@ def _is_badge_or_numeric_label(text: str) -> bool:
     return bool(re.match(r"^\d+\+?$", t))
 
 
-# Chrome / top-filter tabs mistaken for a person name on Yubo (r21: "Social")
+# Chrome / top-filter / profile screens mistaken for a person name on Yubo
+# (r21: "Social"; task_1da13e7453bcc4d4: "Go Public" after workflow FB→Yubo).
 _YUBO_CHROME_LABELS = frozenset(
     {
         "chat",
@@ -2268,6 +2269,7 @@ _YUBO_CHROME_LABELS = frozenset(
         "aa",
         "direct",
         "blast",
+        "super blast",
         "send a message",
         "conversations",
         "new friends",
@@ -2283,6 +2285,19 @@ _YUBO_CHROME_LABELS = frozenset(
         "for you",
         "following",
         "yubo",
+        "go public",  # profile visibility CTA — not a People card
+        "make public",
+        "public",
+        "private",
+        "edit profile",
+        "my profile",
+        "view profile",
+        "add media",
+        "verify me",
+        "get verified",
+        "infinity",
+        "hypersurge",
+        "yubucks",
     }
 )
 
@@ -2332,6 +2347,11 @@ def yubo_deck_card_name(tree: str) -> Optional[str]:
     return None
 
 
+def yubo_has_send_cta(tree: str) -> bool:
+    """True when the People-card ``Send a message`` pill is in the a11y tree."""
+    return "send a message" in (tree or "").lower()
+
+
 def yubo_on_deck(tree: str, *, _log: bool = True) -> bool:
     """True on the People/deck card — never Chat-list chrome (Reactions, etc.).
 
@@ -2339,6 +2359,9 @@ def yubo_on_deck(tree: str, *, _log: bool = True) -> bool:
     ``yubo_deck_card_name`` return None while the card + ``Send a message``
     pill are still visible (task_c29346f10c8ca0c7). Treat that CTA as deck
     when Conversations/chat chrome is absent.
+
+    Always require the Send-a-message CTA — name alone is not enough
+    (task_1da13e7453bcc4d4 mistook ``Go Public`` for a card and open_send-looped).
     """
     blob = (tree or "").lower()
     # Chat / Conversations list is never the swipe deck
@@ -2348,10 +2371,11 @@ def yubo_on_deck(tree: str, *, _log: bool = True) -> bool:
         "new friends" in blob and "reactions" in blob and "send a message" not in blob
     ):
         return False
+    has_cta = yubo_has_send_cta(tree)
     name = yubo_deck_card_name(tree)
     if name:
         low = name.lower()
-        # Reject chat-list / filter chrome mistaken for a card
+        # Reject chat-list / filter / profile chrome mistaken for a card
         if any(
             tok in low
             for tok in (
@@ -2365,18 +2389,22 @@ def yubo_on_deck(tree: str, *, _log: bool = True) -> bool:
                 "social",
                 "people",
                 "discover",
+                "go public",
+                "public",
+                "profile",
             )
         ):
             if _log:
                 _log_detector_false("yubo_on_deck", tree, "co.yellw.yellowapp")
             return False
-        # Prefer a real card: name plus Send a message CTA (not inbox)
-        if "send a message" in blob:
+        # Real card name only counts with the Send-a-message CTA
+        if has_cta:
             return True
-        # Name alone at left edge is enough when not on chat list
-        return True
+        if _log:
+            _log_detector_false("yubo_on_deck", tree, "co.yellw.yellowapp")
+        return False
     # No parseable name — still the People card when the CTA is present
-    if "send a message" in blob:
+    if has_cta:
         return True
     if _log:
         _log_detector_false("yubo_on_deck", tree, "co.yellw.yellowapp")
