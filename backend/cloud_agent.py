@@ -5101,18 +5101,41 @@ def execute_action(device_id: str, action: Dict[str, Any]) -> str:
             action["_ime"] = {"ok": False, "error": str(e), "fallback": "a11y"}
             return f"IME ensure skipped ({e}) — a11y SET_TEXT fallback"
     if kind in ("force_stop", "am_force_stop"):
+        # Soft by default for Yubo last-resort: old APKs lack the command;
+        # non-root phones return ok=false. Planner falls back to Recents close.
+        soft = bool(action.get("_yubo_force_stop_soft", True))
         pkg = str(action.get("package") or "").strip()
         app = str(action.get("app") or "").strip()
-        raw = call_device(
-            device_id,
-            "force_stop",
-            {"package": pkg or None, "app": app or None},
-            timeout_s=15,
-        )
+        try:
+            raw = call_device(
+                device_id,
+                "force_stop",
+                {"package": pkg or None, "app": app or None},
+                timeout_s=15,
+            )
+        except Exception as e:
+            err = str(e)
+            action["_force_stop"] = {
+                "ok": False,
+                "error": err[:200],
+                "unknown_command": "unknown" in err.lower()
+                or "unsupported" in err.lower()
+                or "not found" in err.lower(),
+            }
+            if soft:
+                return f"force-stop skipped ({err[:80]}) — Recents fallback"
+            raise
+        ok = bool(isinstance(raw, dict) and raw.get("ok"))
         if isinstance(raw, dict):
             action["_force_stop"] = raw
             pkg = str(raw.get("package") or pkg)
-        return f"force-stop {pkg or app or 'app'}"
+        else:
+            action["_force_stop"] = {"ok": False, "raw": raw}
+            ok = False
+        action["_force_stop_ok"] = ok
+        if ok:
+            return f"force-stop {pkg or app or 'app'} ok"
+        return f"force-stop {pkg or app or 'app'} ok=false — Recents fallback"
     if kind == "restore_ime":
         raw = call_device(device_id, "restore_ime", {}, timeout_s=15)
         if isinstance(raw, dict):
@@ -5128,15 +5151,17 @@ def execute_action(device_id: str, action: Dict[str, Any]) -> str:
     if kind == "press_button":
         # Planners emit press_button{button}; device RPC is the same command.
         button = str(action.get("button") or "").lower().strip()
-        if button not in ("back", "home", "enter"):
+        if button not in ("back", "home", "enter", "recents"):
             raise RuntimeError(
-                f"press_button only allows back/home/enter, got {button!r}"
+                f"press_button only allows back/home/enter/recents, got {button!r}"
             )
         call_device(device_id, "press_button", {"button": button}, timeout_s=10)
         if button == "back":
             return "Went back (GLOBAL_ACTION_BACK)"
         if button == "home":
             return "Went home"
+        if button == "recents":
+            return "Opened Recents"
         return "Pressed enter"
     if kind in ("wait", "noop"):
         delay = float(action.get("seconds") or action.get("delay_s") or 0.05)
@@ -7167,6 +7192,19 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
                 reason = str(action["reason"])
         try:
             summary = execute_action(device_id, action)
+            # Yubo last-resort: record force_stop outcome for Recents fallback
+            fp_exec = str(
+                action.get("fastpath_step") or action.get("_fastpath_step") or ""
+            )
+            if fp_exec == "yubo_card_force_stop" or action.get("_yubo_force_stop_soft"):
+                yc_fs = state.get("yubo_card")
+                if isinstance(yc_fs, dict):
+                    raw_fs = action.get("_force_stop")
+                    ok_fs = bool(action.get("_force_stop_ok"))
+                    if isinstance(raw_fs, dict) and "ok" in raw_fs:
+                        ok_fs = bool(raw_fs.get("ok"))
+                    yc_fs["force_stop_ok"] = ok_fs
+                    state["yubo_card"] = yc_fs
         except RuntimeError as e:
             # Tap firewall / message guard
             err = str(e)

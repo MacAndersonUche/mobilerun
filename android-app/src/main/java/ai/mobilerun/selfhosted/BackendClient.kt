@@ -1600,6 +1600,8 @@ class BackendClient(private val context: Context) {
                     "force_stop", "am_force_stop" -> {
                         // Last-resort Yubo recovery only (cloud planner). Not used
                         // at job start or per swipe — clears warm-resume chrome.
+                        // ok=false when am lacks permission; cloud uses Recents
+                        // gesture close instead (old APKs: unknown command).
                         val pkg = (params?.get("package") as? String)
                             ?.trim()
                             .orEmpty()
@@ -1619,6 +1621,7 @@ class BackendClient(private val context: Context) {
                         mapOf(
                             "ok" to ok,
                             "package" to pkg,
+                            "method" to "am_force_stop",
                             "timing" to mapOf(
                                 "ack_ms" to (SystemClock.elapsedRealtime() - t0),
                             ),
@@ -2460,7 +2463,13 @@ class BackendClient(private val context: Context) {
         return SecureFolderLaunch(resolved, true, needsFp, wait)
     }
 
-    /** Best-effort ``am force-stop`` for last-resort app restart (Yubo). */
+    /**
+     * Best-effort ``am force-stop`` for last-resort app restart (Yubo).
+     *
+     * Normal apps lack FORCE_STOP_PACKAGES — ``am force-stop`` usually fails
+     * on a non-root phone. Do NOT report killBackgroundProcesses as success:
+     * it never stops a foreground app and would lie to the cloud fallback.
+     */
     private fun forceStopPackage(pkg: String): Boolean {
         return try {
             val proc = Runtime.getRuntime().exec(arrayOf("am", "force-stop", pkg))
@@ -2468,17 +2477,8 @@ class BackendClient(private val context: Context) {
             if (code == 0) {
                 true
             } else {
-                Log.w(tag, "am force-stop $pkg exit=$code")
-                // Fallback: kill background processes (softer; may no-op for FG)
-                try {
-                    val am = context.getSystemService(Context.ACTIVITY_SERVICE)
-                        as android.app.ActivityManager
-                    am.killBackgroundProcesses(pkg)
-                    true
-                } catch (e: Exception) {
-                    Log.w(tag, "killBackgroundProcesses $pkg failed: ${e.message}")
-                    false
-                }
+                Log.w(tag, "am force-stop $pkg exit=$code — ok=false (no FG kill)")
+                false
             }
         } catch (e: Exception) {
             Log.w(tag, "forceStopPackage $pkg failed: ${e.message}")

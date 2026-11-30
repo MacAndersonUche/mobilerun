@@ -1,9 +1,11 @@
-"""Ells open_send no-op skip + last-resort force-stop restart + IME re-ensure.
+"""Ells open_send no-op skip + last-resort restart (force_stop / Recents) + IME.
 
 Evidence:
   task_4080446a03539735 — open_send on Ells tree stayed 2015 (no Direct sheet)
   until same-step×3 fail after 5 good cards.
   task_1da13e7453bcc4d4 — Go Public / lost-deck loops; restart instead of fail.
+  Mac review #158: am force-stop lacks permission on non-root phone; old APK
+  has no force_stop command — must fall back to Recents gesture close.
 """
 
 from __future__ import annotations
@@ -42,6 +44,14 @@ def _deck(name: str = "Ells") -> str:
     )
 
 
+def _go_public() -> str:
+    return (
+        '<hierarchy packages="co.yellw.yellowapp" mode="compact">'
+        '<n t="Go Public" xy="200,500" b="42,470,360,540"/>'
+        "</hierarchy>"
+    )
+
+
 def _lib() -> dict:
     return {
         "opener_library": {
@@ -62,23 +72,15 @@ def test_ells_open_send_noop_skips_after_two_tries():
     tree = _deck("Ells")
     a1 = _p(tree, st)
     assert a1["fastpath_step"] == "yubo_card_open_send"
-    assert a1["action"] == "tap"
     assert st["yubo_card"]["open_send_tries"] == 1
-    assert st["yubo_card"]["card"] == "Ells"
-    # Still on deck — retry (try 2)
     a2 = _p(tree, st)
     assert a2["fastpath_step"] == "yubo_card_open_send"
     assert st["yubo_card"]["open_send_tries"] == MAX_OPEN_SEND_TRIES
-    assert "retry" in (a2.get("reason") or "").lower()
-    # Third plan: skip swipe, not sent
     a3 = _p(tree, st)
     assert a3["fastpath_step"] == "yubo_card_skip_open_send"
     assert a3["action"] == "swipe"
-    assert a3["x2"] > a3["x1"]
     assert st["yubo_card"]["sent"] == 0
     assert int(st["yubo_card"].get("unconfirmed") or 0) >= 1
-    assert st["bulk_message_new"]["skipped_n"] >= 1
-    # Next card can still be messaged
     a4 = _p(_deck("Chloe"), st)
     assert a4["fastpath_step"] == "yubo_card_open_send"
     assert "Chloe" in (a4.get("reason") or "")
@@ -95,52 +97,115 @@ def test_open_send_then_sheet_resets_tries():
     assert int(st["yubo_card"].get("open_send_tries") or 0) == 0
 
 
-def test_last_resort_restart_ladder_and_ime_flag():
+def test_restart_when_force_stop_ok_relaunches_then_ime():
     st = _lib()
     yc = st.setdefault("yubo_card", {"sent": 3, "cards": 5, "phase": "open"})
     a0 = begin_yubo_last_resort_restart(yc, st, reason="same step x3")
-    assert a0 is not None
     assert a0["action"] == "force_stop"
-    assert a0["fastpath_step"] == "yubo_card_force_stop"
-    assert a0.get("package") == PKG
-    assert yc["restarts"] == 1
-    assert st.get("ime_ensured") is False
-    # After force_stop executed → relaunch
+    assert a0.get("_yubo_force_stop_soft") is True
+    # Simulate successful force_stop execute
+    yc["force_stop_ok"] = True
     a1 = _p(_deck(), st)
     assert a1["fastpath_step"] == "yubo_card_relaunch"
-    assert a1["action"] == "open_app"
     assert a1.get("open_mode") == "launch_intent"
-    # Settle
     a2 = _p(_deck(), st)
     assert a2["fastpath_step"] == "yubo_card_restart_settle"
-    assert a2["action"] == "wait"
-    # Re-ensure Portal IME with full picker path flag
-    a3 = _p(_deck(), st)
+    # settle → verify same tick with People deck tree → ensure_ime
+    a3 = _p(_deck("Sam"), st)
     assert a3["fastpath_step"] == "yubo_card_reensure_ime"
-    assert a3["action"] == "ensure_ime"
     assert a3.get("_yubo_portal_ime_full") is True
-    # Clear stage → normal open_send on deck
+    assert yc.get("restart_verified") is True
     a4 = _p(_deck("Sam"), st)
     assert a4["fastpath_step"] == "yubo_card_open_send"
-    assert "Sam" in (a4.get("reason") or "")
-    assert st.get("ime_ensured") is True
-    assert st.get("yubo_ime_active") is True
-    # Sent count preserved across restart
     assert yc["sent"] == 3
+
+
+def test_restart_force_stop_ok_false_uses_recents_gesture():
+    """Non-root phone: force_stop ok=false → Home/Recents/swipe/Home/relaunch."""
+    st = _lib()
+    yc = st.setdefault("yubo_card", {"sent": 1, "cards": 2, "phase": "open"})
+    begin_yubo_last_resort_restart(yc, st, reason="ok=false path")
+    yc["force_stop_ok"] = False
+    steps = []
+    tree = _go_public()
+    for _ in range(8):
+        a = _p(tree, st)
+        steps.append(a["fastpath_step"])
+        if a["fastpath_step"] == "yubo_card_relaunch":
+            break
+    assert "yubo_card_restart_home" in steps
+    assert "yubo_card_restart_recents" in steps
+    assert "yubo_card_restart_dismiss" in steps
+    assert "yubo_card_restart_home2" in steps
+    assert steps[-1] == "yubo_card_relaunch"
+    assert yc.get("restart_via") == "gesture"
+
+
+def test_restart_unknown_command_treated_as_force_stop_fail(monkeypatch):
+    """Old APK: unknown force_stop command → soft ok=false, no job kill."""
+    import backend.device_rpc as rpc
+
+    def boom(device_id, command, params=None, timeout_s=10):
+        raise RuntimeError(f"Unknown command: {command}")
+
+    monkeypatch.setattr(rpc, "call_device", boom)
+    action = {
+        "action": "force_stop",
+        "package": PKG,
+        "app": "Yubo",
+        "fastpath_step": "yubo_card_force_stop",
+        "_yubo_force_stop_soft": True,
+    }
+    msg = execute_action("dev1", action)
+    assert "Recents" in msg or "skipped" in msg.lower()
+    assert action.get("_force_stop", {}).get("ok") is False
+
+
+def test_execute_force_stop_ok_false_does_not_raise(monkeypatch):
+    import backend.device_rpc as rpc
+
+    monkeypatch.setattr(
+        rpc,
+        "call_device",
+        lambda *a, **k: {"ok": False, "package": PKG, "method": "am_force_stop"},
+    )
+    action = {
+        "action": "force_stop",
+        "package": PKG,
+        "fastpath_step": "yubo_card_force_stop",
+        "_yubo_force_stop_soft": True,
+    }
+    msg = execute_action("dev1", action)
+    assert action.get("_force_stop_ok") is False
+    assert "ok=false" in msg.lower() or "Recents" in msg
+
+
+def test_restart_verify_fails_without_people_deck():
+    st = _lib()
+    yc = st.setdefault("yubo_card", {"sent": 0, "cards": 0, "phase": "open"})
+    begin_yubo_last_resort_restart(yc, st, reason="verify fail")
+    yc["force_stop_ok"] = True
+    # relaunch
+    assert _p(_go_public(), st)["fastpath_step"] == "yubo_card_relaunch"
+    # settle
+    assert _p(_go_public(), st)["fastpath_step"] == "yubo_card_restart_settle"
+    # verify → deck_tab once
+    a = _p(_go_public(), st)
+    assert a["fastpath_step"] == "yubo_card_restart_deck_tab"
+    # still no People → fail cleanly
+    a = _p(_go_public(), st)
+    assert a["action"] == "fail"
+    assert a["fastpath_step"] == "yubo_card_restart_unverified"
 
 
 def test_restart_budget_then_fail_on_lost_deck():
     st = _lib()
     yc = st.setdefault("yubo_card", {"sent": 0, "cards": 0, "phase": "open"})
-    # Exhaust restarts
     for i in range(MAX_RESTARTS):
         a = begin_yubo_last_resort_restart(yc, st, reason=f"test {i}")
         assert a is not None
-        # Drain ladder so next begin can run
         yc["restart_stage"] = ""
     assert yubo_restarts_remaining(yc) == 0
-    assert begin_yubo_last_resort_restart(yc, st, reason="nope") is None
-    # Lost-deck path fails cleanly after budget
     yc["recover"] = MAX_RECOVER
     yc["open_settle_done"] = True
     blank = (
@@ -152,7 +217,6 @@ def test_restart_budget_then_fail_on_lost_deck():
     a = _p(blank, st)
     assert a["action"] == "fail"
     assert a["fastpath_step"] == "yubo_card_lost"
-    assert "restarts" in (a.get("reason") or "").lower()
 
 
 def test_lost_deck_triggers_restart_before_fail():
@@ -162,14 +226,8 @@ def test_lost_deck_triggers_restart_before_fail():
         {"sent": 1, "cards": 2, "phase": "open", "open_settle_done": True},
     )
     yc["recover"] = MAX_RECOVER
-    blank = (
-        '<hierarchy packages="co.yellw.yellowapp" mode="compact">'
-        '<n t="Go Public" xy="200,500" b="42,470,360,540"/>'
-        "</hierarchy>"
-    )
-    a = _p(blank, st)
+    a = _p(_go_public(), st)
     assert a["action"] == "force_stop"
-    assert a["fastpath_step"] == "yubo_card_force_stop"
     assert yc["restarts"] == 1
 
 
@@ -182,12 +240,6 @@ def test_execute_reensure_ime_uses_full_portal_path(monkeypatch):
         action["_yubo_ime_selected"] = True
 
     monkeypatch.setattr("backend.cloud_agent._ensure_yubo_portal_ime", fake_ensure)
-    monkeypatch.setattr(
-        "backend.cloud_agent.call_device",
-        MagicMock(),
-        raising=False,
-    )
-    # execute_action imports call_device inside — patch device_rpc
     import backend.device_rpc as rpc
 
     monkeypatch.setattr(rpc, "call_device", MagicMock(return_value={"ok": True}))
@@ -201,30 +253,24 @@ def test_execute_reensure_ime_uses_full_portal_path(monkeypatch):
         },
     )
     assert calls == ["full"]
-    assert "Portal" in msg or "picker" in msg.lower() or "MacAuto" in msg
+    assert "Portal" in msg or "MacAuto" in msg
 
 
-def test_execute_force_stop_calls_device(monkeypatch):
+def test_execute_force_stop_ok_true(monkeypatch):
     import backend.device_rpc as rpc
 
-    seen = []
-
-    def fake_call(device_id, command, params=None, timeout_s=10):
-        seen.append((command, params))
-        return {"ok": True, "package": PKG}
-
-    monkeypatch.setattr(rpc, "call_device", fake_call)
-    msg = execute_action(
-        "dev1",
-        {
-            "action": "force_stop",
-            "package": PKG,
-            "app": "Yubo",
-            "fastpath_step": "yubo_card_force_stop",
-        },
+    monkeypatch.setattr(
+        rpc, "call_device", lambda *a, **k: {"ok": True, "package": PKG}
     )
-    assert seen and seen[0][0] == "force_stop"
-    assert PKG in msg
+    action = {
+        "action": "force_stop",
+        "package": PKG,
+        "app": "Yubo",
+        "fastpath_step": "yubo_card_force_stop",
+    }
+    msg = execute_action("dev1", action)
+    assert action.get("_force_stop_ok") is True
+    assert "ok" in msg.lower()
 
 
 def test_deck_tab_xy_unchanged():

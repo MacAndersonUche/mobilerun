@@ -342,28 +342,35 @@ def yubo_restarts_remaining(yc: Dict[str, Any]) -> int:
     return max(0, MAX_RESTARTS - int(yc.get("restarts") or 0))
 
 
+# S21+ 1080x2400 — swipe recent-task card up to dismiss (gesture fallback).
+_RECENTS_DISMISS = (540, 1450, 540, 280, 280)
+
+
 def begin_yubo_last_resort_restart(
     yc: Dict[str, Any],
     st: Dict[str, Any],
     *,
     reason: str,
 ) -> Optional[Dict[str, Any]]:
-    """Start force-stop → relaunch → settle → Portal IME re-ensure (≤2/job).
+    """Start last-resort cold restart (≤2/job).
 
-    Returns the force_stop action, or None when the restart budget is spent.
+    Tries ``force_stop`` first; if the APK returns ok=false / unknown command,
+    the ladder falls back to Home → Recents → swipe Yubo away → Home →
+    launch_intent → settle → verify People deck → Portal IME re-ensure.
     """
     if yubo_restarts_remaining(yc) <= 0:
         return None
     yc["restarts"] = int(yc.get("restarts") or 0) + 1
     yc["restart_stage"] = "force_stop"
     yc["restart_reason"] = reason
+    yc["force_stop_ok"] = None  # filled after execute_action
+    yc["restart_verified"] = False
     yc["recover"] = 0
     yc["open_settle_done"] = False
     yc["open_send_tries"] = 0
     yc["phase"] = "open"
     yc["waits"] = 0
     yc["direct_tries"] = 0
-    # Force cloud_agent to run full Portal ensure again after relaunch.
     if isinstance(st, dict):
         st["ime_ensured"] = False
         st["yubo_ime_active"] = False
@@ -375,34 +382,95 @@ def begin_yubo_last_resort_restart(
         "force_stop",
         "yubo_card_force_stop",
         f"Last-resort Yubo restart {yc['restarts']}/{MAX_RESTARTS}: "
-        f"force-stop then cold open ({reason})",
+        f"try force-stop (else Recents close) ({reason})",
         package=PKG,
         app="Yubo",
+        _ignore_same_decision=True,
+        _yubo_force_stop_soft=True,  # never fail the job if command missing
+    )
+
+
+def _restart_relaunch_act(n: int, *, via: str) -> Dict[str, Any]:
+    return _act(
+        "open_app",
+        "yubo_card_relaunch",
+        f"Relaunch Yubo after {via} (restart {n}/{MAX_RESTARTS})",
+        app="Yubo",
+        package=PKG,
+        open_mode="launch_intent",
         _ignore_same_decision=True,
     )
 
 
 def _continue_restart_stage(
-    yc: Dict[str, Any], st: Dict[str, Any]
+    yc: Dict[str, Any],
+    st: Dict[str, Any],
+    *,
+    ui_tree: str = "",
 ) -> Optional[Dict[str, Any]]:
-    """Advance force_stop → relaunch → settle → ensure_ime restart ladder."""
+    """Advance restart ladder (force_stop or Recents gesture → relaunch → IME)."""
     stage = str(yc.get("restart_stage") or "")
     if not stage:
         return None
     reason = str(yc.get("restart_reason") or "recovery")
     n = int(yc.get("restarts") or 0)
+
     if stage == "force_stop":
-        # force_stop already planned last turn — now relaunch
-        yc["restart_stage"] = "relaunch"
+        # force_stop ran last turn — branch on ok (None/False → gesture)
+        if yc.get("force_stop_ok") is True:
+            yc["restart_stage"] = "relaunch"
+            yc["restart_via"] = "force_stop"
+            return _restart_relaunch_act(n, via="force-stop")
+        yc["restart_stage"] = "gesture_home"
+        yc["restart_via"] = "gesture"
         return _act(
-            "open_app",
-            "yubo_card_relaunch",
-            f"Relaunch Yubo after force-stop (restart {n}/{MAX_RESTARTS})",
-            app="Yubo",
-            package=PKG,
-            open_mode="launch_intent",
+            "press_button",
+            "yubo_card_restart_home",
+            f"Force-stop unavailable — Home before Recents dismiss "
+            f"(restart {n}/{MAX_RESTARTS})",
+            button="home",
             _ignore_same_decision=True,
         )
+
+    if stage == "gesture_home":
+        yc["restart_stage"] = "gesture_recents"
+        return _act(
+            "press_button",
+            "yubo_card_restart_recents",
+            f"Open Recents to swipe Yubo away (restart {n}/{MAX_RESTARTS})",
+            button="recents",
+            _ignore_same_decision=True,
+        )
+
+    if stage == "gesture_recents":
+        yc["restart_stage"] = "gesture_dismiss"
+        x1, y1, x2, y2, dur = _RECENTS_DISMISS
+        return _act(
+            "swipe",
+            "yubo_card_restart_dismiss",
+            f"Swipe Yubo recent-task card away (restart {n}/{MAX_RESTARTS})",
+            x1=x1,
+            y1=y1,
+            x2=x2,
+            y2=y2,
+            duration_ms=dur,
+            _ignore_same_decision=True,
+        )
+
+    if stage == "gesture_dismiss":
+        yc["restart_stage"] = "gesture_home2"
+        return _act(
+            "press_button",
+            "yubo_card_restart_home2",
+            f"Home after Recents dismiss (restart {n}/{MAX_RESTARTS})",
+            button="home",
+            _ignore_same_decision=True,
+        )
+
+    if stage == "gesture_home2":
+        yc["restart_stage"] = "relaunch"
+        return _restart_relaunch_act(n, via="Recents dismiss")
+
     if stage == "relaunch":
         yc["restart_stage"] = "settle"
         yc["open_settle_done"] = False
@@ -414,24 +482,59 @@ def _continue_restart_stage(
             delay_s=1.2,
             _ignore_same_decision=True,
         )
+
     if stage == "settle":
-        yc["restart_stage"] = "ensure_ime"
-        return _act(
-            "ensure_ime",
-            "yubo_card_reensure_ime",
-            f"Re-ensure Portal MacAuto IME after Yubo restart "
-            f"({n}/{MAX_RESTARTS}; {reason})",
-            _yubo_portal_ime_full=True,
-            _ignore_same_decision=True,
+        yc["restart_stage"] = "verify"
+        # Fall through to verify with current tree this same plan tick
+        stage = "verify"
+
+    if stage == "verify":
+        on_people = (
+            yubo_on_deck(ui_tree, _log=False)
+            and _tree_has_yubo_package(ui_tree)
+            and yubo_has_send_cta(ui_tree)
         )
-    if stage == "ensure_ime":
-        # Done — resume normal deck planning
+        if on_people:
+            yc["restart_verified"] = True
+            yc["restart_stage"] = "ensure_ime"
+            return _act(
+                "ensure_ime",
+                "yubo_card_reensure_ime",
+                f"Re-ensure Portal MacAuto IME after verified People deck "
+                f"({n}/{MAX_RESTARTS}; {reason})",
+                _yubo_portal_ime_full=True,
+                _ignore_same_decision=True,
+            )
+        # One deck-tab recover, then re-verify
+        if not yc.get("restart_deck_tab_done"):
+            yc["restart_deck_tab_done"] = True
+            yc["restart_stage"] = "verify"  # stay on verify after tap
+            return _act(
+                "tap",
+                "yubo_card_restart_deck_tab",
+                f"Open People deck after relaunch to verify cold start "
+                f"(restart {n}/{MAX_RESTARTS})",
+                x=DECK_TAB_XY[0],
+                y=DECK_TAB_XY[1],
+                _ignore_same_decision=True,
+            )
         yc["restart_stage"] = ""
-        yc["open_settle_done"] = False
+        return _act(
+            "fail",
+            "yubo_card_restart_unverified",
+            f"Yubo restart {n}/{MAX_RESTARTS} did not reach People deck "
+            f"(via={yc.get('restart_via') or '?'}; {reason})",
+        )
+
+    if stage == "ensure_ime":
+        yc["restart_stage"] = ""
+        yc["open_settle_done"] = True
+        yc["restart_deck_tab_done"] = False
         if isinstance(st, dict):
             st["ime_ensured"] = True
             st["yubo_ime_active"] = True
         return None
+
     yc["restart_stage"] = ""
     return None
 
@@ -482,7 +585,7 @@ def plan_yubo_card_first_contact(
         )
 
     # Mid-restart ladder after begin_yubo_last_resort_restart emitted force_stop
-    cont = _continue_restart_stage(yc, st)
+    cont = _continue_restart_stage(yc, st, ui_tree=ui_tree or "")
     if cont is not None:
         return cont
 
