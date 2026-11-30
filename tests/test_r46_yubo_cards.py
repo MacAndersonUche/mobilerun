@@ -124,15 +124,15 @@ def test_never_types_or_sends_on_blast():
     assert a["action"] == "fail" and "Blast" in a["reason"]
 
 
-def test_sheet_closing_to_deck_does_not_count_without_sent_toast():
-    """Sheet-close / empty box alone must not increment sent (Mac 30 Nov)."""
+def test_sheet_closing_to_deck_counts_as_sent_like_0041():
+    """00:41 (task_dab6f415): closed_to_deck after up-arrow counted as sent."""
     st: dict = {}
     for t in (DECK, DIRECT, TYPED):
         _p(t, st, target=1)
-    # After send tap, deck alone → wait for Message sent / bubble, not count.
+    # After send, deck alone → count + swipe (restored 00:41 sent signal).
     a = _p(DECK, st, target=1)
-    assert a["fastpath_step"] == "yubo_card_wait_sent"
-    assert st["yubo_card"]["sent"] == 0
+    assert st["yubo_card"]["sent"] == 1
+    assert a["fastpath_step"] == "yubo_card_fixed_like_swipe"
 
 
 def test_message_sent_toast_counts_and_never_more_than_n_sends():

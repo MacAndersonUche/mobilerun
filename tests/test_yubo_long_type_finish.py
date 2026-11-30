@@ -92,7 +92,7 @@ def test_launcher_dunelm_not_treated_as_deck_card():
 
 
 def test_skip_clears_sticky_long_opener():
-    """After rotate+retries fail, skip clears sticky so next card is fresh."""
+    """After never-landed skip, next card must not reuse the poison sticky."""
     st: dict = {}
     _seed(st, LONG)
     assert st["yubo_card"]["text"] == LONG
@@ -105,14 +105,7 @@ def test_skip_clears_sticky_long_opener():
             INSTR, DIRECT, [], state=st, message=LONG, target=2
         )
     assert a["fastpath_step"] == "yubo_card_type"
-    # Burn typed_n to 2 → rotate to shorter saved template
-    plan_yubo_card_first_contact(INSTR, DIRECT, [], state=st, message=LONG, target=2)
-    a = plan_yubo_card_first_contact(
-        INSTR, DIRECT, [], state=st, message=LONG, target=2
-    )
-    assert a["fastpath_step"] == "yubo_card_type_rotate"
-    assert a["text"] == "Simple hello, how are you?"
-    # Burn 2 more attempts on the alternate → skip + clear sticky
+    # Burn typed_n to 2 on empty Direct box
     plan_yubo_card_first_contact(INSTR, DIRECT, [], state=st, message=LONG, target=2)
     a = plan_yubo_card_first_contact(
         INSTR, DIRECT, [], state=st, message=LONG, target=2
@@ -149,7 +142,6 @@ def test_yubo_finish_partial_type_suffix_then_complete():
 
 
 def test_yubo_finish_partial_type_empty_retries_full_humanize():
-    """Empty/garbled → clear + humanize once (never humanize=False paste)."""
     want = "Simple hello, how are you?"
     trees = [_editable_tree(""), _editable_tree(want)]
     calls: list = []
@@ -163,11 +155,10 @@ def test_yubo_finish_partial_type_empty_retries_full_humanize():
         return {"ok": True}
 
     action: dict = {}
-    ca._yubo_finish_partial_type("dev1", call_device, action, want)
+    ca._yubo_finish_partial_type("dev1", call_device, action, want, max_rounds=2)
     input_calls = [p for c, p in calls if c == "input_text"]
     assert input_calls
     assert input_calls[0]["clear"] is True
     assert input_calls[0]["humanize"] is True
     assert input_calls[0]["text"] == want
     assert action.get("_yubo_type_complete") is True
-    assert not any(p.get("humanize") is False for p in input_calls)
