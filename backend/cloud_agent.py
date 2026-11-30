@@ -4687,6 +4687,8 @@ RUNNER_EXECUTABLE_ACTIONS = frozenset(
         "noop",
         "open_app",
         "start_app",
+        "force_stop",
+        "am_force_stop",
         "done",
         "fail",
     }
@@ -5076,6 +5078,15 @@ def execute_action(device_id: str, action: Dict[str, Any]) -> str:
             action["_via"] = raw.get("via")
         return f"IME action {action_name}"
     if kind in ("ensure_ime", "switch_ime"):
+        # Yubo last-resort restart: full Portal ensure + #156 picker fallback
+        if action.get("_yubo_portal_ime_full"):
+            try:
+                _ensure_yubo_portal_ime(device_id, call_device, action)
+                via = str(action.get("_yubo_ime_via") or "ensure_ime")
+                return f"Re-ensured Portal MacAuto IME via={via}"
+            except Exception as e:
+                action["_ime"] = {"ok": False, "error": str(e)}
+                raise
         try:
             raw = call_device(device_id, "ensure_ime", {}, timeout_s=5)
             if isinstance(raw, dict):
@@ -5089,6 +5100,42 @@ def execute_action(device_id: str, action: Dict[str, Any]) -> str:
         except Exception as e:
             action["_ime"] = {"ok": False, "error": str(e), "fallback": "a11y"}
             return f"IME ensure skipped ({e}) — a11y SET_TEXT fallback"
+    if kind in ("force_stop", "am_force_stop"):
+        # Soft by default for Yubo last-resort: old APKs lack the command;
+        # non-root phones return ok=false. Planner falls back to Recents close.
+        soft = bool(action.get("_yubo_force_stop_soft", True))
+        pkg = str(action.get("package") or "").strip()
+        app = str(action.get("app") or "").strip()
+        try:
+            raw = call_device(
+                device_id,
+                "force_stop",
+                {"package": pkg or None, "app": app or None},
+                timeout_s=15,
+            )
+        except Exception as e:
+            err = str(e)
+            action["_force_stop"] = {
+                "ok": False,
+                "error": err[:200],
+                "unknown_command": "unknown" in err.lower()
+                or "unsupported" in err.lower()
+                or "not found" in err.lower(),
+            }
+            if soft:
+                return f"force-stop skipped ({err[:80]}) — Recents fallback"
+            raise
+        ok = bool(isinstance(raw, dict) and raw.get("ok"))
+        if isinstance(raw, dict):
+            action["_force_stop"] = raw
+            pkg = str(raw.get("package") or pkg)
+        else:
+            action["_force_stop"] = {"ok": False, "raw": raw}
+            ok = False
+        action["_force_stop_ok"] = ok
+        if ok:
+            return f"force-stop {pkg or app or 'app'} ok"
+        return f"force-stop {pkg or app or 'app'} ok=false — Recents fallback"
     if kind == "restore_ime":
         raw = call_device(device_id, "restore_ime", {}, timeout_s=15)
         if isinstance(raw, dict):
@@ -5104,15 +5151,17 @@ def execute_action(device_id: str, action: Dict[str, Any]) -> str:
     if kind == "press_button":
         # Planners emit press_button{button}; device RPC is the same command.
         button = str(action.get("button") or "").lower().strip()
-        if button not in ("back", "home", "enter"):
+        if button not in ("back", "home", "enter", "recents"):
             raise RuntimeError(
-                f"press_button only allows back/home/enter, got {button!r}"
+                f"press_button only allows back/home/enter/recents, got {button!r}"
             )
         call_device(device_id, "press_button", {"button": button}, timeout_s=10)
         if button == "back":
             return "Went back (GLOBAL_ACTION_BACK)"
         if button == "home":
             return "Went home"
+        if button == "recents":
+            return "Opened Recents"
         return "Pressed enter"
     if kind in ("wait", "noop"):
         delay = float(action.get("seconds") or action.get("delay_s") or 0.05)
@@ -6242,15 +6291,44 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
         ):
             # r26: hand off to LLM instead of hard-fail (Hily liked-you loop)
             if _is_fixed_swipe_action(action) or _fixed_swipe_run(instruction, state):
-                # r43: fixed runs stop with a clear reason, never LLM.
-                state["same_decision_n"] = 0
-                state["last_decision_key"] = None
-                kind = "fail"
-                reason = (
-                    f"Fixed swipe stuck: same step ×{MAX_SAME_DECISION} "
-                    f"({decision_key[:80]}) — stop, not on deck"
-                )
-                action = {"action": "fail", "reason": reason}
+                # Yubo: last-resort force-stop + cold relaunch + Portal IME
+                # instead of same-step×3 fail (Go Public / open_send loops).
+                yubo_restart = None
+                if _instruction_is_yubo(instruction):
+                    try:
+                        from yubo_card_first_contact import (
+                            begin_yubo_last_resort_restart,
+                        )
+                    except ImportError:
+                        from backend.yubo_card_first_contact import (  # type: ignore
+                            begin_yubo_last_resort_restart,
+                        )
+                    yc = state.setdefault("yubo_card", {})
+                    if isinstance(yc, dict):
+                        yubo_restart = begin_yubo_last_resort_restart(
+                            yc,
+                            state,
+                            reason=(
+                                f"same step ×{MAX_SAME_DECISION} "
+                                f"({decision_key[:60]})"
+                            ),
+                        )
+                if yubo_restart is not None:
+                    action = yubo_restart
+                    kind = str(action.get("action") or "force_stop")
+                    reason = str(action.get("reason") or "")
+                    state["same_decision_n"] = 0
+                    state["last_decision_key"] = None
+                else:
+                    # r43: fixed runs stop with a clear reason, never LLM.
+                    state["same_decision_n"] = 0
+                    state["last_decision_key"] = None
+                    kind = "fail"
+                    reason = (
+                        f"Fixed swipe stuck: same step ×{MAX_SAME_DECISION} "
+                        f"({decision_key[:80]}) — stop, not on deck"
+                    )
+                    action = {"action": "fail", "reason": reason}
             else:
                 state["_bulk_llm_handoff"] = True
                 state["force_vision_once"] = True
@@ -7114,6 +7192,19 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
                 reason = str(action["reason"])
         try:
             summary = execute_action(device_id, action)
+            # Yubo last-resort: record force_stop outcome for Recents fallback
+            fp_exec = str(
+                action.get("fastpath_step") or action.get("_fastpath_step") or ""
+            )
+            if fp_exec == "yubo_card_force_stop" or action.get("_yubo_force_stop_soft"):
+                yc_fs = state.get("yubo_card")
+                if isinstance(yc_fs, dict):
+                    raw_fs = action.get("_force_stop")
+                    ok_fs = bool(action.get("_force_stop_ok"))
+                    if isinstance(raw_fs, dict) and "ok" in raw_fs:
+                        ok_fs = bool(raw_fs.get("ok"))
+                    yc_fs["force_stop_ok"] = ok_fs
+                    state["yubo_card"] = yc_fs
         except RuntimeError as e:
             # Tap firewall / message guard
             err = str(e)

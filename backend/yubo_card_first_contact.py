@@ -86,6 +86,12 @@ _PAID_XY = (YUBUCKS_XY, ROCKET_XY)
 MAX_SENT_WAITS = 3
 MAX_DIRECT_TRIES = 3
 MAX_RECOVER = 8
+# Ells / task_4080446a03539735: pill tap no-op — skip after 2 tries, don't
+# burn the same-step×3 guard.
+MAX_OPEN_SEND_TRIES = 2
+# Last-resort only (lost deck / same-step about to fail): force-stop + cold
+# relaunch + Portal IME re-ensure. Never at job start or per swipe.
+MAX_RESTARTS = 2
 _SENT_RE = re.compile(r"\b(?:message|chat|reaction)?\s*sent\b", re.I)
 
 
@@ -243,6 +249,27 @@ def _shortest_alternate_opener(yc: Dict[str, Any], st: Dict[str, Any]) -> Option
     return yc["text"]
 
 
+def _clear_card_sticky(yc: Dict[str, Any], st: Dict[str, Any], *, reason: str) -> str:
+    """Mark a contact skip + clear sticky opener; return card name."""
+    card = str(yc.get("card") or yc.get("swiped_card") or "").strip()
+    note_contact_skip(yc, reason=reason, name=card)
+    yc["unconfirmed"] = int(yc.get("unconfirmed") or 0) + 1
+    yc["waits"] = 0
+    yc["send_retry"] = 0
+    yc["typed_n"] = 0
+    yc["rotated_opener"] = False
+    yc["open_send_tries"] = 0
+    try:
+        from mobilerun.dating.openers import clear_sticky_opener
+    except ImportError:  # pragma: no cover
+        from dating.openers import clear_sticky_opener  # type: ignore
+    clear_sticky_opener(yc)
+    bulk = st.setdefault("bulk_message_new", {})
+    bulk["last_skip_reason"] = reason
+    bulk["skipped_n"] = int(yc.get("skipped_n") or 0)
+    return card
+
+
 def _skip_current_card(
     yc: Dict[str, Any],
     st: Dict[str, Any],
@@ -255,25 +282,8 @@ def _skip_current_card(
     When already on the People deck (sheet closed), do NOT press Back —
     that exits Yubo to the launcher (task_20607453a4ac6bf5).
     """
-    card = str(yc.get("card") or yc.get("swiped_card") or "").strip()
-    note_contact_skip(yc, reason=reason, name=card)
-    yc["unconfirmed"] = int(yc.get("unconfirmed") or 0) + 1
+    card = _clear_card_sticky(yc, st, reason=reason)
     yc["phase"] = "swipe"
-    yc["waits"] = 0
-    yc["send_retry"] = 0
-    yc["typed_n"] = 0
-    yc["rotated_opener"] = False
-    # Never-landed / send-miss skips used to keep store['text'] sticky, so a
-    # long opener that only partially lands (task_5b248fbf5f72ac06 cards 8+)
-    # poisoned every later card. Clear so the next card picks a fresh line.
-    try:
-        from mobilerun.dating.openers import clear_sticky_opener
-    except ImportError:  # pragma: no cover
-        from dating.openers import clear_sticky_opener  # type: ignore
-    clear_sticky_opener(yc)
-    bulk = st.setdefault("bulk_message_new", {})
-    bulk["last_skip_reason"] = reason
-    bulk["skipped_n"] = int(yc.get("skipped_n") or 0)
     on_deck = (
         bool(ui_tree)
         and yubo_on_deck(ui_tree, _log=False)
@@ -294,6 +304,239 @@ def _skip_current_card(
         f"Skip {card or 'this card'} after messaging failure — Back, then move on",
         button="back",
     )
+
+
+def _skip_open_send_noop(
+    yc: Dict[str, Any], st: Dict[str, Any], *, name: str
+) -> Dict[str, Any]:
+    """Pill taps did not open Direct — swipe past; skipped, not sent.
+
+    Evidence: task_4080446a03539735 (Ells) open_send×3 same tree=2015.
+    """
+    yc["card"] = name
+    card = _clear_card_sticky(
+        yc,
+        st,
+        reason=f"Send a message box never opened for {name or 'card'} after "
+        f"{MAX_OPEN_SEND_TRIES} taps — skipped",
+    )
+    yc["phase"] = "await_next"
+    yc["swiped_card"] = name or card
+    yc["swipes"] = 1
+    x1, y1, x2, y2, dur = DM_APP_PROFILES["yubo"]["like_swipe"]
+    return _act(
+        "swipe",
+        "yubo_card_skip_open_send",
+        f"Skip {name or 'this card'} — Send box never opened after "
+        f"{MAX_OPEN_SEND_TRIES} taps (not counted as sent)",
+        x1=x1,
+        y1=y1,
+        x2=x2,
+        y2=y2,
+        duration_ms=dur,
+        _ignore_same_decision=True,
+    )
+
+
+def yubo_restarts_remaining(yc: Dict[str, Any]) -> int:
+    return max(0, MAX_RESTARTS - int(yc.get("restarts") or 0))
+
+
+# S21+ 1080x2400 — swipe recent-task card up to dismiss (gesture fallback).
+_RECENTS_DISMISS = (540, 1450, 540, 280, 280)
+
+
+def begin_yubo_last_resort_restart(
+    yc: Dict[str, Any],
+    st: Dict[str, Any],
+    *,
+    reason: str,
+) -> Optional[Dict[str, Any]]:
+    """Start last-resort cold restart (≤2/job).
+
+    Tries ``force_stop`` first; if the APK returns ok=false / unknown command,
+    the ladder falls back to Home → Recents → swipe Yubo away → Home →
+    launch_intent → settle → verify People deck → Portal IME re-ensure.
+    """
+    if yubo_restarts_remaining(yc) <= 0:
+        return None
+    yc["restarts"] = int(yc.get("restarts") or 0) + 1
+    yc["restart_stage"] = "force_stop"
+    yc["restart_reason"] = reason
+    yc["force_stop_ok"] = None  # filled after execute_action
+    yc["restart_verified"] = False
+    yc["recover"] = 0
+    yc["open_settle_done"] = False
+    yc["open_send_tries"] = 0
+    yc["phase"] = "open"
+    yc["waits"] = 0
+    yc["direct_tries"] = 0
+    if isinstance(st, dict):
+        st["ime_ensured"] = False
+        st["yubo_ime_active"] = False
+        st["same_decision_n"] = 0
+        st["last_decision_key"] = None
+        st["same_tap_streak"] = 0
+        st["last_tap_key"] = None
+    return _act(
+        "force_stop",
+        "yubo_card_force_stop",
+        f"Last-resort Yubo restart {yc['restarts']}/{MAX_RESTARTS}: "
+        f"try force-stop (else Recents close) ({reason})",
+        package=PKG,
+        app="Yubo",
+        _ignore_same_decision=True,
+        _yubo_force_stop_soft=True,  # never fail the job if command missing
+    )
+
+
+def _restart_relaunch_act(n: int, *, via: str) -> Dict[str, Any]:
+    return _act(
+        "open_app",
+        "yubo_card_relaunch",
+        f"Relaunch Yubo after {via} (restart {n}/{MAX_RESTARTS})",
+        app="Yubo",
+        package=PKG,
+        open_mode="launch_intent",
+        _ignore_same_decision=True,
+    )
+
+
+def _continue_restart_stage(
+    yc: Dict[str, Any],
+    st: Dict[str, Any],
+    *,
+    ui_tree: str = "",
+) -> Optional[Dict[str, Any]]:
+    """Advance restart ladder (force_stop or Recents gesture → relaunch → IME)."""
+    stage = str(yc.get("restart_stage") or "")
+    if not stage:
+        return None
+    reason = str(yc.get("restart_reason") or "recovery")
+    n = int(yc.get("restarts") or 0)
+
+    if stage == "force_stop":
+        # force_stop ran last turn — branch on ok (None/False → gesture)
+        if yc.get("force_stop_ok") is True:
+            yc["restart_stage"] = "relaunch"
+            yc["restart_via"] = "force_stop"
+            return _restart_relaunch_act(n, via="force-stop")
+        yc["restart_stage"] = "gesture_home"
+        yc["restart_via"] = "gesture"
+        return _act(
+            "press_button",
+            "yubo_card_restart_home",
+            f"Force-stop unavailable — Home before Recents dismiss "
+            f"(restart {n}/{MAX_RESTARTS})",
+            button="home",
+            _ignore_same_decision=True,
+        )
+
+    if stage == "gesture_home":
+        yc["restart_stage"] = "gesture_recents"
+        return _act(
+            "press_button",
+            "yubo_card_restart_recents",
+            f"Open Recents to swipe Yubo away (restart {n}/{MAX_RESTARTS})",
+            button="recents",
+            _ignore_same_decision=True,
+        )
+
+    if stage == "gesture_recents":
+        yc["restart_stage"] = "gesture_dismiss"
+        x1, y1, x2, y2, dur = _RECENTS_DISMISS
+        return _act(
+            "swipe",
+            "yubo_card_restart_dismiss",
+            f"Swipe Yubo recent-task card away (restart {n}/{MAX_RESTARTS})",
+            x1=x1,
+            y1=y1,
+            x2=x2,
+            y2=y2,
+            duration_ms=dur,
+            _ignore_same_decision=True,
+        )
+
+    if stage == "gesture_dismiss":
+        yc["restart_stage"] = "gesture_home2"
+        return _act(
+            "press_button",
+            "yubo_card_restart_home2",
+            f"Home after Recents dismiss (restart {n}/{MAX_RESTARTS})",
+            button="home",
+            _ignore_same_decision=True,
+        )
+
+    if stage == "gesture_home2":
+        yc["restart_stage"] = "relaunch"
+        return _restart_relaunch_act(n, via="Recents dismiss")
+
+    if stage == "relaunch":
+        yc["restart_stage"] = "settle"
+        yc["open_settle_done"] = False
+        return _act(
+            "wait",
+            "yubo_card_restart_settle",
+            f"Settle after Yubo cold relaunch (restart {n}/{MAX_RESTARTS})",
+            seconds=1.2,
+            delay_s=1.2,
+            _ignore_same_decision=True,
+        )
+
+    if stage == "settle":
+        yc["restart_stage"] = "verify"
+        # Fall through to verify with current tree this same plan tick
+        stage = "verify"
+
+    if stage == "verify":
+        on_people = (
+            yubo_on_deck(ui_tree, _log=False)
+            and _tree_has_yubo_package(ui_tree)
+            and yubo_has_send_cta(ui_tree)
+        )
+        if on_people:
+            yc["restart_verified"] = True
+            yc["restart_stage"] = "ensure_ime"
+            return _act(
+                "ensure_ime",
+                "yubo_card_reensure_ime",
+                f"Re-ensure Portal MacAuto IME after verified People deck "
+                f"({n}/{MAX_RESTARTS}; {reason})",
+                _yubo_portal_ime_full=True,
+                _ignore_same_decision=True,
+            )
+        # One deck-tab recover, then re-verify
+        if not yc.get("restart_deck_tab_done"):
+            yc["restart_deck_tab_done"] = True
+            yc["restart_stage"] = "verify"  # stay on verify after tap
+            return _act(
+                "tap",
+                "yubo_card_restart_deck_tab",
+                f"Open People deck after relaunch to verify cold start "
+                f"(restart {n}/{MAX_RESTARTS})",
+                x=DECK_TAB_XY[0],
+                y=DECK_TAB_XY[1],
+                _ignore_same_decision=True,
+            )
+        yc["restart_stage"] = ""
+        return _act(
+            "fail",
+            "yubo_card_restart_unverified",
+            f"Yubo restart {n}/{MAX_RESTARTS} did not reach People deck "
+            f"(via={yc.get('restart_via') or '?'}; {reason})",
+        )
+
+    if stage == "ensure_ime":
+        yc["restart_stage"] = ""
+        yc["open_settle_done"] = True
+        yc["restart_deck_tab_done"] = False
+        if isinstance(st, dict):
+            st["ime_ensured"] = True
+            st["yubo_ime_active"] = True
+        return None
+
+    yc["restart_stage"] = ""
+    return None
 
 
 def plan_yubo_card_first_contact(
@@ -341,6 +584,11 @@ def plan_yubo_card_first_contact(
             would_send_text=text,
         )
 
+    # Mid-restart ladder after begin_yubo_last_resort_restart emitted force_stop
+    cont = _continue_restart_stage(yc, st, ui_tree=ui_tree or "")
+    if cont is not None:
+        return cont
+
     # Paid upsells (Infinity / HyperSurge) — Back, never Continue/Unlock
     if _on_paywall(ui_tree) and not on_send_sheet(ui_tree):
         return _act(
@@ -351,6 +599,8 @@ def plan_yubo_card_first_contact(
         )
 
     sheet = on_send_sheet(ui_tree)
+    if sheet:
+        yc["open_send_tries"] = 0
 
     # ---- waiting for the sent signal ----
     if phase == "awaiting_sent":
@@ -570,10 +820,28 @@ def plan_yubo_card_first_contact(
                 f"more than {cap} sends)",
                 stopped_reason="unconfirmed_sends",
             )
+        prev = str(yc.get("card") or "")
+        tries = int(yc.get("open_send_tries") or 0)
+        # Same People card still showing after open_send → sheet never opened
+        if prev and name == prev and tries > 0 and phase == "open":
+            if tries >= MAX_OPEN_SEND_TRIES:
+                return _skip_open_send_noop(yc, st, name=name)
+            yc["open_send_tries"] = tries + 1
+            xy = _pill(ui_tree)
+            return _act(
+                "tap",
+                "yubo_card_open_send",
+                f"Open {name or 'this card'}'s Send a message box "
+                f"(retry {yc['open_send_tries']}/{MAX_OPEN_SEND_TRIES})",
+                x=xy[0],
+                y=xy[1],
+            )
+        # Fresh card
         yc["cards"] = cards + 1
         yc["card"] = name
         yc["typed_n"] = 0
         yc["rotated_opener"] = False
+        yc["open_send_tries"] = 1
         xy = _pill(ui_tree)
         return _act(
             "tap",
@@ -600,10 +868,18 @@ def plan_yubo_card_first_contact(
     n = int(yc.get("recover") or 0) + 1
     yc["recover"] = n
     if n > MAX_RECOVER:
+        restarted = begin_yubo_last_resort_restart(
+            yc,
+            st,
+            reason=f"lost deck after {MAX_RECOVER} recover tries",
+        )
+        if restarted is not None:
+            return restarted
         return _act(
             "fail",
             "yubo_card_lost",
-            f"Could not get back to the Yubo deck after {MAX_RECOVER} tries",
+            f"Could not get back to the Yubo deck after {MAX_RECOVER} tries "
+            f"(and {MAX_RESTARTS} restarts)",
         )
     if (ui_tree or "").strip() and pkgs and PKG not in pkgs.group(1):
         yc["open_settle_done"] = False
