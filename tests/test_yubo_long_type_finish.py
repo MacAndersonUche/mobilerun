@@ -142,6 +142,7 @@ def test_yubo_finish_partial_type_suffix_then_complete():
 
 
 def test_yubo_finish_partial_type_empty_retries_full_humanize():
+    """Empty/garbled → clear + humanize once (never humanize=False paste)."""
     want = "Simple hello, how are you?"
     trees = [_editable_tree(""), _editable_tree(want)]
     calls: list = []
@@ -155,10 +156,11 @@ def test_yubo_finish_partial_type_empty_retries_full_humanize():
         return {"ok": True}
 
     action: dict = {}
-    ca._yubo_finish_partial_type("dev1", call_device, action, want, max_rounds=2)
+    ca._yubo_finish_partial_type("dev1", call_device, action, want)
     input_calls = [p for c, p in calls if c == "input_text"]
     assert input_calls
     assert input_calls[0]["clear"] is True
     assert input_calls[0]["humanize"] is True
     assert input_calls[0]["text"] == want
     assert action.get("_yubo_type_complete") is True
+    assert not any(p.get("humanize") is False for p in input_calls)

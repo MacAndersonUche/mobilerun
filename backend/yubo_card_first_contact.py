@@ -108,22 +108,46 @@ def on_send_sheet(tree: str) -> bool:
     return "direct" in labels and ("blast" in labels or "super blast" in labels)
 
 
+def _norm_sent_text(text: str) -> str:
+    s = (text or "").strip()
+    s = (
+        s.replace("\u2018", "'")
+        .replace("\u2019", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+    )
+    s = re.sub(r"\s+", " ", s)
+    return s.lower()
+
+
 def sent_seen(tree: str, text: str) -> bool:
-    """A sent signal on screen: 'sent' text, or the line shown outside the box."""
-    want = (text or "").strip().lower()
+    """True when Yubo shows a sent confirmation or the opener as a sent line.
+
+    Looks for 'Message sent' / sent toasts, or the opener text on a
+    non-editable node (outgoing bubble). Sheet closing / empty box alone
+    is NOT enough (task_9840e91dc66f557e counted without a bubble).
+    """
+    want = _norm_sent_text(text)
     for n in _parse_compact_nodes(tree):
         if n.get("editable"):
             continue
         t = (n.get("text") or n.get("label") or "").strip()
-        if not t or len(t) > 60:
+        # a11y compact dump truncates node text at 80; allow long openers
+        if not t or len(t) > 80:
             continue
-        low = t.lower()
+        low = _norm_sent_text(t)
         if "send a message" in low or "unsent" in low:
             continue
         if _SENT_RE.search(low):
             return True
         if want and low == want:
             return True
+    try:
+        from dm_heuristics import outgoing_bubble_present
+    except ImportError:  # pragma: no cover
+        from backend.dm_heuristics import outgoing_bubble_present  # type: ignore
+    if want and outgoing_bubble_present(tree, text):
+        return True
     return False
 
 
@@ -259,17 +283,12 @@ def plan_yubo_card_first_contact(
 
     # ---- waiting for the sent signal ----
     if phase == "awaiting_sent":
-        box = composer_text(ui_tree).lower() if sheet else ""
-        # r48: Yubo's sent signal for a Direct to a card is the sheet closing
-        # back to the deck (19 Nov map; 24 Nov 10:28 job: 4 sends, the sheet
-        # closed every time, none counted, waits tripped stuck-Back). The
-        # sheet still open with an empty box also means it went.
-        closed_to_deck = not sheet and yubo_on_deck(ui_tree, _log=False)
-        if (
-            (sent_seen(ui_tree, text) and not box)
-            or closed_to_deck
-            or (sheet and not box and not blast_selected(ui_tree))
-        ):
+        box_raw = composer_text(ui_tree) if sheet else ""
+        box = _norm_sent_text(box_raw)
+        want_n = _norm_sent_text(text)
+        # Count ONLY on an explicit sent toast / outgoing bubble — never on
+        # sheet-close or empty-box alone (Mac 30 Nov after task_9840e91…).
+        if sent_seen(ui_tree, text):
             yc["sent"] = sent = sent + 1
             st["bulk_message_new"]["done"] = sent
             yc["phase"] = "swipe"
@@ -280,7 +299,7 @@ def plan_yubo_card_first_contact(
                 from dating.openers import clear_sticky_opener  # type: ignore
             clear_sticky_opener(yc)
             phase = "swipe"
-        elif sheet and box == text.lower():
+        elif sheet and box == want_n:
             tries = int(yc.get("send_retry") or 0)
             if tries < 1 and not blast_selected(ui_tree):
                 yc["send_retry"] = tries + 1
@@ -293,11 +312,6 @@ def plan_yubo_card_first_contact(
                         x=int(xy[0]),
                         y=int(xy[1]),
                     )
-            try:
-                from mobilerun.dating.openers import clear_sticky_opener
-            except ImportError:  # pragma: no cover
-                from dating.openers import clear_sticky_opener  # type: ignore
-            clear_sticky_opener(yc)
             return _skip_current_card(
                 yc,
                 st,
@@ -314,12 +328,7 @@ def plan_yubo_card_first_contact(
                     seconds=1.5,
                     delay_s=1.5,
                 )
-            # no sent signal after waits — skip this card, keep going
-            try:
-                from mobilerun.dating.openers import clear_sticky_opener
-            except ImportError:  # pragma: no cover
-                from dating.openers import clear_sticky_opener  # type: ignore
-            clear_sticky_opener(yc)
+            # no sent bubble / toast after waits — unconfirmed, do not count
             return _skip_current_card(
                 yc,
                 st,
@@ -363,8 +372,10 @@ def plan_yubo_card_first_contact(
             )
         yc["direct_tries"] = 0
         box = composer_text(ui_tree)
-        if box.lower() != text.lower():
+        if _norm_sent_text(box) != _norm_sent_text(text):
             # Normal retries first (2 type attempts); only then skip this card.
+            # Sticky cleared inside _skip_current_card so the next person gets
+            # a fresh opener (not the long line that only partially landed).
             if yc.get("typed_n", 0) >= 2:
                 return _skip_current_card(
                     yc,
