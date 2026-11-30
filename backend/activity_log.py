@@ -40,7 +40,7 @@ def append_step(
         "ts": int(time.time()),
     }
     steps.append(entry)
-    state["steps_detail"] = steps[-120:]
+    state["steps_detail"] = steps[-60:]
     state["last_action"] = action
     state["last_reason"] = reason
     state["last_package"] = package
