@@ -81,8 +81,39 @@ LIVE_TEST_DEFAULT_MAX_N = int(os.environ.get("LIVE_TEST_MAX_N") or "3")
 # Wall-clock timeout for a cloud agent job (seconds). Default 15 min so a
 # 10–20 step messaging flow is not killed by tree/LLM latency alone.
 TASK_TIMEOUT_S = int(os.environ.get("AGENT_TASK_TIMEOUT_S") or "900")
+
+
+def job_task_wall_s(job: Optional[Dict[str, Any]] = None) -> int:
+    """Absolute job wall: TASK_TIMEOUT_S, or job.wall_s when larger (≤1h).
+
+    Dating runs set wall_s from the target count (e.g. Yubo 180+120*n).
+    step_worker.enforce_job_wall_clock already honors that; the cloud agent
+    and read-path must use the same scale-up so n=20 is not killed at 900s.
+    """
+    wall = int(TASK_TIMEOUT_S)
+    try:
+        extra = int((job or {}).get("wall_s") or 0)
+    except (TypeError, ValueError):
+        extra = 0
+    return max(wall, min(3600, extra))
+
+
+def job_task_wall_timeout_error(
+    job: Optional[Dict[str, Any]] = None, *, now: Optional[int] = None
+) -> Optional[str]:
+    """Return ``Task timed out after Ns`` when the absolute wall is exceeded."""
+    now_i = int(now if now is not None else time.time())
+    created = int(
+        (job or {}).get("started_at") or (job or {}).get("created_at") or now_i
+    )
+    wall = job_task_wall_s(job)
+    if now_i - created > wall:
+        return f"Task timed out after {wall}s"
+    return None
+
+
 # Fail only when no step progress for this long (still progressing → keep going
-# until TASK_TIMEOUT_S).
+# until TASK_TIMEOUT_S / job.wall_s).
 TASK_IDLE_TIMEOUT_S = int(os.environ.get("AGENT_IDLE_TIMEOUT_S") or "240")
 # True no-progress wall: last UI change / successful goal step (not busywork taps).
 # External cancel was ~7 min; fail server-side ~90s without UI progress.
@@ -5489,10 +5520,12 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
             except Exception as e:
                 logger.warning("pre-job restore_ime skipped: %s", e)
             state["non_yubo_ime_cleared"] = True
-    # Absolute wall-clock cap
-    if now - created > TASK_TIMEOUT_S:
+    # Absolute wall-clock cap (scales with dating_run job.wall_s for large n)
+    wall = job_task_wall_s(job)
+    wall_err = job_task_wall_timeout_error(job, now=now)
+    if wall_err:
         job["status"] = "failed"
-        job["error"] = f"Task timed out after {TASK_TIMEOUT_S}s"
+        job["error"] = wall_err
         state["last_action"] = "timeout"
         job["state"] = state
         job["completed_at"] = now
@@ -5507,7 +5540,7 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
         job["status"] = "failed"
         job["error"] = (
             f"Task idle for {TASK_IDLE_TIMEOUT_S}s with no step progress "
-            f"(wall={TASK_TIMEOUT_S}s)"
+            f"(wall={wall}s)"
         )
         state["last_action"] = "idle_timeout"
         job["state"] = state
