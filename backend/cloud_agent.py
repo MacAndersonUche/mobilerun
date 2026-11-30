@@ -1334,6 +1334,8 @@ def apply_dry_run_send_guard(
 
 PHONE_LOCKED_ERROR = "phone locked / systemui in foreground - unlock phone"
 MAX_STEPS_UNMET_ERROR = "max_steps reached, goal not met"
+# Keep enough steps_detail for a full 10-card Yubo run (~10–12 steps/card).
+STEPS_DETAIL_KEEP = 120
 
 # r67/r68: Taimi FLAG_SECURE only blacks screenshots; the a11y tree is
 # readable and first-contact / fixed-like runs use it. Keep the map empty
@@ -3867,21 +3869,34 @@ def _action_is_yubo(action: Optional[Dict[str, Any]]) -> bool:
     return "yellw" in pkg or pkg == "co.yellw.yellowapp"
 
 
+def _yubo_norm_opener(text: str) -> str:
+    """Whitespace + curly-quote normalisation for exact Direct-box compare."""
+    s = (text or "").strip()
+    s = (
+        s.replace("\u2018", "'")
+        .replace("\u2019", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+    )
+    s = re.sub(r"\s+", " ", s)
+    return s.lower()
+
+
 def _yubo_finish_partial_type(
     device_id: str,
     call_device,
     action: Dict[str, Any],
     want: str,
     *,
-    max_rounds: int = 3,
+    max_suffix: int = 3,
 ) -> None:
-    """After Portal IME humanize, ensure the Direct box holds the full line.
+    """After Portal IME humanize, require full Direct EditText == opener.
 
-    Long openers (~60+ chars) often leave only a prefix in the EditText while
-    ``text_landed`` (first 12 chars) still passes — see task_5b248fbf5f72ac06
-    treating-you skips and task_dc03465154a25acf e12. Continue the missing
-    suffix with humanize=True (never one-shot paste); if the box is empty or
-    unrelated, clear+humanize the full line once more.
+    Reads the live a11y EditText (full node text — not the 12-char
+    ``text_landed`` check). Prefix → humanize suffix up to ``max_suffix``
+    times. Wrong/garbled (not a prefix) → clear + humanize full retype once.
+    Never ``humanize=False`` / one-shot paste (#146 empty-box regression).
+    Incomplete after that → ``_yubo_type_complete=False``; planner skips.
     """
     want = str(want or "")
     if not want.strip():
@@ -3891,28 +3906,45 @@ def _yubo_finish_partial_type(
     except ImportError:  # pragma: no cover
         from backend.yubo_fixed_first_contact import composer_text  # type: ignore
 
+    want_n = _yubo_norm_opener(want)
     rounds: List[Dict[str, Any]] = []
-    for i in range(max(1, int(max_rounds))):
+    suffix_n = 0
+    retyped = False
+
+    def _read_box() -> str:
+        info = _fetch_ui_tree_retry(
+            device_id,
+            call_device,
+            attempts=2,
+            preferred_package="co.yellw.yellowapp",
+        )
+        return composer_text(str(info.get("tree") or ""))
+
+    # reads + up to 3 suffixes + one clear-retype + final
+    for i in range(max(1, int(max_suffix)) + 3):
         time.sleep(0.35 if i == 0 else 0.45)
         try:
-            info = _fetch_ui_tree_retry(
-                device_id,
-                call_device,
-                attempts=2,
-                preferred_package="co.yellw.yellowapp",
-            )
+            box = _read_box()
         except Exception as e:
             rounds.append({"i": i, "err": str(e)[:120]})
             break
-        tree = str(info.get("tree") or "")
-        box = composer_text(tree)
-        if box.lower() == want.lower():
+        box_n = _yubo_norm_opener(box)
+        if box_n == want_n:
             action["_yubo_type_complete"] = True
             action["_yubo_composer"] = box
             action["_yubo_type_finish_rounds"] = rounds
             return
-        if box and want.lower().startswith(box.lower()) and 4 <= len(box) < len(want):
-            rem = want[len(box) :]
+        # Proper prefix → continue missing suffix (humanize, no clear).
+        if (
+            box
+            and want_n.startswith(box_n)
+            and 4 <= len(box_n) < len(want_n)
+            and suffix_n < max_suffix
+        ):
+            rem = want[len(box) :] if want.lower().startswith(box.lower()) else want
+            if not rem:
+                rem = want
+            suffix_n += 1
             rounds.append({"i": i, "mode": "suffix", "had": len(box), "rem": len(rem)})
             try:
                 call_device(
@@ -3925,30 +3957,35 @@ def _yubo_finish_partial_type(
                 rounds.append({"i": i, "mode": "suffix_err", "err": str(e)[:120]})
                 break
             continue
-        # Empty / wrong / too-short prefix — clear and humanize the full line.
-        rounds.append({"i": i, "mode": "retry_full", "had": box[:48] if box else ""})
-        try:
-            call_device(
-                device_id,
-                "input_text",
-                {"text": want, "clear": True, "humanize": True},
-                timeout_s=45,
+        # Wrong / empty / garbled (not a usable prefix) → clear + humanize once.
+        if not retyped:
+            retyped = True
+            rounds.append(
+                {"i": i, "mode": "retype_full", "had": box[:48] if box else ""}
             )
-        except Exception as e:
-            rounds.append({"i": i, "mode": "retry_err", "err": str(e)[:120]})
-            break
-    # Final peek
-    try:
-        info = _fetch_ui_tree_retry(
-            device_id,
-            call_device,
-            attempts=1,
-            preferred_package="co.yellw.yellowapp",
+            try:
+                call_device(
+                    device_id,
+                    "input_text",
+                    {"text": want, "clear": True, "humanize": True},
+                    timeout_s=45,
+                )
+            except Exception as e:
+                rounds.append({"i": i, "mode": "retype_err", "err": str(e)[:120]})
+                break
+            # After a full retype, allow suffix continues again if only a
+            # prefix lands (common for long openers).
+            suffix_n = 0
+            continue
+        rounds.append(
+            {"i": i, "mode": "still_incomplete", "had": box[:48] if box else ""}
         )
-        box = composer_text(str(info.get("tree") or ""))
+        break
+    try:
+        box = _read_box()
     except Exception:
         box = ""
-    action["_yubo_type_complete"] = box.lower() == want.lower()
+    action["_yubo_type_complete"] = _yubo_norm_opener(box) == want_n
     action["_yubo_composer"] = box
     action["_yubo_type_finish_rounds"] = rounds
 
@@ -6540,7 +6577,7 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
                 }
             steps_detail.append(entry)
             # Keep Dynamo item small
-            state["steps_detail"] = steps_detail[-40:]
+            state["steps_detail"] = steps_detail[-STEPS_DETAIL_KEEP:]
 
         shot_key = None
         if image_b64:
@@ -7859,7 +7896,7 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
                 "ts": int(time.time()),
             }
         )
-        state["steps_detail"] = steps_detail[-40:]
+        state["steps_detail"] = steps_detail[-STEPS_DETAIL_KEEP:]
         job["state"] = state
         msg = str(e)
         low = msg.lower()
