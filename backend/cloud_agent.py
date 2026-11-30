@@ -4077,17 +4077,25 @@ def _ensure_yubo_portal_ime(
 
     Mac confirmed Facebook Dating breaks with Portal IME active; Yubo's
     Direct box needs it (HoneyBoard → 'focus a text field'). Other apps
-    must never have Portal IME forced. When ensure_ime returns needs_user,
-    open the system IME picker and tap MacAuto Keyboard automatically.
-    Called once per Yubo job — not per type/send.
+    must never have Portal IME forced. When ensure_ime returns needs_user
+    **or times out / errors**, open the system IME picker and tap MacAuto
+    Keyboard automatically (#144/#145). Called once per Yubo job — not per
+    type/send. task_c61d16189de9aab7 hard-failed on a 5s ensure_ime timeout
+    before the picker could run.
     """
+    raw: Any = None
+    ensure_err: Optional[str] = None
     try:
-        raw = call_device(device_id, "ensure_ime", {}, timeout_s=5)
+        # 5s was too tight when WRITE_SECURE_SETTINGS stalls — give it room,
+        # then still fall through to picker on timeout.
+        raw = call_device(device_id, "ensure_ime", {}, timeout_s=12)
     except Exception as e:
-        raise RuntimeError(
-            "Yubo typing needs MacAuto Keyboard (Portal IME) selected — "
-            f"ensure_ime failed: {e}"
-        ) from e
+        ensure_err = str(e)[:160]
+        logger.warning(
+            "Yubo ensure_ime failed (%s) — falling through to IME picker",
+            ensure_err,
+        )
+        action["_yubo_ime_ensure_err"] = ensure_err
     if isinstance(raw, dict):
         action["_yubo_ime"] = raw
     selected = bool(isinstance(raw, dict) and raw.get("selected"))
@@ -4096,6 +4104,7 @@ def _ensure_yubo_portal_ime(
         action["_yubo_ime_via"] = "ensure_ime"
         return
     # Fallback: system IME picker → tap MacAuto Keyboard (no manual Mac step).
+    # Covers needs_user AND ensure_ime timeout/RPC errors.
     needs = bool(isinstance(raw, dict) and raw.get("needs_user"))
     if not _tap_ime_picker_label(
         device_id, call_device, _PORTAL_IME_PICKER_LABELS, action=action
@@ -4103,10 +4112,10 @@ def _ensure_yubo_portal_ime(
         prev = ""
         if isinstance(raw, dict):
             prev = str(raw.get("previous") or raw.get("current") or "")
+        detail = ensure_err or f"needs_user={needs} previous={prev or '?'}"
         raise RuntimeError(
             "Yubo typing needs MacAuto Keyboard (Portal IME) selected — "
-            "ensure_ime needs_user and IME picker tap failed "
-            f"(needs_user={needs} previous={prev or '?'})"
+            f"ensure_ime + IME picker tap failed ({detail})"
         )
     # Prefer verifying; if get_device_info still lags, still proceed — type
     # path will surface a clear focus miss if the wrong IME stayed selected.

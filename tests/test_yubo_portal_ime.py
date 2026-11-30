@@ -98,6 +98,50 @@ def test_ensure_yubo_portal_ime_picker_fallback(monkeypatch):
     assert calls.index("show_ime_picker") < calls.index("tap")
 
 
+def test_ensure_yubo_portal_ime_timeout_falls_through_to_picker(monkeypatch):
+    """task_c61d16189de9aab7: ensure_ime 5s timeout must not skip #144 picker."""
+    import backend.cloud_agent as ca
+
+    calls: list = []
+    timeouts: list = []
+
+    def call_device(device_id, command, params=None, timeout_s=5, **kw):
+        calls.append(command)
+        timeouts.append((command, timeout_s))
+        if command == "ensure_ime":
+            raise TimeoutError(f"Command ensure_ime timed out after {timeout_s}s")
+        if command == "show_ime_picker":
+            return {"ok": True, "shown": True}
+        if command == "get_device_info":
+            if "tap" in calls:
+                return {"ok": True, "ime_selected": True}
+            return {"ok": True, "ime_selected": False}
+        if command == "tap":
+            return {"ok": True}
+        return {"ok": True}
+
+    monkeypatch.setattr(
+        ca,
+        "_fetch_ui_tree_retry",
+        lambda *a, **k: {
+            "tree": (
+                '<node text="Samsung Keyboard" bounds="[0,100][400,200]"/>'
+                '<node text="MacAuto Keyboard" bounds="[100,400][500,500]"/>'
+            ),
+            "package": "android",
+            "empty": False,
+        },
+    )
+    action: dict = {}
+    _ensure_yubo_portal_ime("dev1", call_device, action)
+    assert action.get("_yubo_ime_selected") is True
+    assert action.get("_yubo_ime_via") == "picker"
+    assert "ensure_ime" in (action.get("_yubo_ime_ensure_err") or "")
+    assert "show_ime_picker" in calls
+    ensure_timeouts = [t for c, t in timeouts if c == "ensure_ime"]
+    assert ensure_timeouts and ensure_timeouts[0] >= 12
+
+
 def test_ensure_yubo_portal_ime_raises_when_picker_fails(monkeypatch):
     import backend.cloud_agent as ca
 
