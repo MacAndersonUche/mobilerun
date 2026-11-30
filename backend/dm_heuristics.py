@@ -2333,7 +2333,13 @@ def yubo_deck_card_name(tree: str) -> Optional[str]:
 
 
 def yubo_on_deck(tree: str, *, _log: bool = True) -> bool:
-    """True on the People/deck card — never Chat-list chrome (Reactions, etc.)."""
+    """True on the People/deck card — never Chat-list chrome (Reactions, etc.).
+
+    Digit-only a11y names (``2`` / ``2 24`` split) can make
+    ``yubo_deck_card_name`` return None while the card + ``Send a message``
+    pill are still visible (task_c29346f10c8ca0c7). Treat that CTA as deck
+    when Conversations/chat chrome is absent.
+    """
     blob = (tree or "").lower()
     # Chat / Conversations list is never the swipe deck
     if yubo_on_chat(tree):
@@ -2368,6 +2374,9 @@ def yubo_on_deck(tree: str, *, _log: bool = True) -> bool:
         if "send a message" in blob:
             return True
         # Name alone at left edge is enough when not on chat list
+        return True
+    # No parseable name — still the People card when the CTA is present
+    if "send a message" in blob:
         return True
     if _log:
         _log_detector_false("yubo_on_deck", tree, "co.yellw.yellowapp")

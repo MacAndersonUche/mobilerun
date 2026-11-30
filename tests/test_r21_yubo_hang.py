@@ -6,7 +6,9 @@ from backend.cloud_agent import MAX_SAME_COORD_ANY, MAX_SAME_TAP, _same_tap_key
 
 
 def test_yubo_deck_rejects_social_tab_label():
-    # Top filter "Social" at left edge must not count as the card person
+    # Top filter "Social" at left edge must not count as the card person.
+    # With the Send-a-message CTA present this is still the People card
+    # (digit-name / no-name CTA path — task_c29346f10c8ca0c7).
     tree = (
         '<hierarchy><w p="co.yellw.yellowapp" f="1">'
         '<n t="Social" xy="120,180" b="42,150,280,210"/>'
@@ -16,7 +18,15 @@ def test_yubo_deck_rejects_social_tab_label():
     )
     assert yubo_deck_card_name(tree) is None
     assert deck_card_name("yubo", tree) is None
-    assert yubo_on_deck(tree) is False
+    assert yubo_on_deck(tree) is True
+    # Without the CTA, chrome alone is not the deck
+    no_cta = (
+        '<hierarchy><w p="co.yellw.yellowapp" f="1">'
+        '<n t="Social" xy="120,180" b="42,150,280,210"/>'
+        '<n t="50+" xy="60,400" b="42,380,100,420"/>'
+        "</w></hierarchy>"
+    )
+    assert yubo_on_deck(no_cta) is False
 
 
 def test_yubo_deck_still_finds_real_name():

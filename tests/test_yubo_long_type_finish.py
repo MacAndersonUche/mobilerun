@@ -105,10 +105,15 @@ def test_skip_clears_sticky_long_opener():
             INSTR, DIRECT, [], state=st, message=LONG, target=2
         )
     assert a["fastpath_step"] == "yubo_card_type"
-    # Burn typed_n to 2 on empty Direct box
+    # Burn typed_n to 2 on empty Direct box → rotate once, then skip
     plan_yubo_card_first_contact(INSTR, DIRECT, [], state=st, message=LONG, target=2)
     a = plan_yubo_card_first_contact(
         INSTR, DIRECT, [], state=st, message=LONG, target=2
+    )
+    assert a["fastpath_step"] == "yubo_card_type_rotate"
+    st["yubo_card"]["typed_n"] = 2
+    a = plan_yubo_card_first_contact(
+        INSTR, DIRECT, [], state=st, message=a["text"], target=2
     )
     assert a["fastpath_step"] == "yubo_card_skip_current"
     assert not st["yubo_card"].get("text"), st["yubo_card"]
@@ -155,7 +160,7 @@ def test_yubo_finish_partial_type_empty_retries_full_humanize():
         return {"ok": True}
 
     action: dict = {}
-    ca._yubo_finish_partial_type("dev1", call_device, action, want, max_rounds=2)
+    ca._yubo_finish_partial_type("dev1", call_device, action, want, max_suffix=2)
     input_calls = [p for c, p in calls if c == "input_text"]
     assert input_calls
     assert input_calls[0]["clear"] is True
