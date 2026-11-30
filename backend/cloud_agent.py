@@ -7238,7 +7238,7 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
                         ok_fs = bool(raw_fs.get("ok"))
                     yc_fs["force_stop_ok"] = ok_fs
                     state["yubo_card"] = yc_fs
-        except RuntimeError as e:
+        except (RuntimeError, TimeoutError) as e:
             # Tap firewall / message guard
             err = str(e)
             err_l = err.lower()
@@ -7489,7 +7489,7 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
             state["last_action"] = f"exec_handoff: {err}"
             history.append(f"exec_handoff: {err}")
             state["history"] = history[-40:]
-            if kind in ("type", "type_text", "input_text"):
+            if kind in ("type", "type_text", "input_text", "type_keys"):
                 _record_step(
                     f"type_failed: {err}",
                     ok=False,
@@ -7508,6 +7508,8 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
                 # refund typed_n — genuine failed type attempts must still
                 # count toward skip-once after normal retries.
                 _reset_compose_focus_after_type_error(state, err_l)
+                # Hinge blind type_keys TimeoutError (30 Nov task_b6c2…): leave
+                # _bc=typed so the planner retries/skips; do not claim Typed.
             if not _dating_fixed_no_llm(job, instruction, action, state):
                 state["_bulk_llm_handoff"] = True
                 state["force_vision_once"] = True
