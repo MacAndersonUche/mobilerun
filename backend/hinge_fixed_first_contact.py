@@ -100,6 +100,13 @@ COMMENT_XY = (540, 1102)
 COMMENT_BELOW_HEART = 200
 DISCOVER_TAB_XY = (110, 2195)
 ROSE_BOUNDS = (95, 1225, 355, 1330)
+# Discover skip (X) — never rewind (115, 1830), which is paid.
+# Matches DM_APP_PROFILES["hinge"]["skip_xy"] on the S21+ map.
+SKIP_XY = (115, 2000)
+# Blind-compose type attempts per card before skip (includes the first try).
+MAX_BC_TYPE_TRIES = 2
+# Consecutive skipped/failed cards before stopping the job (matches FB).
+MAX_CARD_FAIL_STREAK = 3
 
 # Full paywalls / rose confirms — Back, never tap. On-card chrome such as
 # the Dating Intent chip must not abort. Likes You "Boost" / "Upgrade to
@@ -161,6 +168,114 @@ def _clear_stuck_text(bulk: Dict[str, Any]) -> None:
     except ImportError:  # pragma: no cover
         from dating.openers import clear_sticky_opener  # type: ignore
     clear_sticky_opener(bulk)
+
+
+def _note_skip(bulk: Dict[str, Any], *, reason: str, name: str = "") -> None:
+    try:
+        from messaging_skip_fallback import note_contact_skip
+    except ImportError:  # pragma: no cover
+        from backend.messaging_skip_fallback import note_contact_skip  # type: ignore
+    note_contact_skip(bulk, reason=reason, name=name)
+
+
+def _reset_card_compose_state(bulk: Dict[str, Any]) -> None:
+    """Clear per-card compose / heart state after a skip (not a counted send)."""
+    bulk.update(
+        {
+            "_bc": "",
+            "typed": False,
+            "awaiting_sheet": False,
+            "heart_tries": 0,
+            "_blind_focus_tries": 0,
+            "_bc_wait": 0,
+            "_bc_type_tries": 0,
+            "type_tries": 0,
+            "focus_tries": 0,
+            "just_sent": False,
+            "closing": False,
+            "close_tries": 0,
+            "send_retry": 0,
+        }
+    )
+    bulk.pop("_sheet_waited", None)
+    bulk.pop("_sheet_vision_tries", None)
+    bulk.pop("_vision_last", None)
+    bulk.pop("_heart_y", None)
+    # Re-arm deck wait so the next heart does not fire into a mid-skip frame.
+    bulk.pop("_discover_waited", None)
+    _clear_stuck_text(bulk)
+
+
+def _skip_current_card(
+    bulk: Dict[str, Any],
+    st: Dict[str, Any],
+    *,
+    reason: str,
+    planner: str,
+    sheet_open: bool = False,
+    name: str = "",
+    step: str = "hinge_fixed_fc_skip_card",
+) -> Dict[str, Any]:
+    """Skip this Discover card after a compose/heart failure; do not count it.
+
+    Like sheet open → Back (never Send Like / Rose). On the deck → tap the
+    mapped skip (X) at SKIP_XY — never rewind. A streak of skips still fails
+    the job so a stuck session cannot loop forever.
+    """
+    who = str(name or bulk.get("name") or "").strip()
+    _note_skip(bulk, reason=reason, name=who)
+    streak = int(bulk.get("card_fail_streak") or 0) + 1
+    bulk["card_fail_streak"] = streak
+    _reset_card_compose_state(bulk)
+    st["bulk_message_new"] = bulk
+    if streak >= MAX_CARD_FAIL_STREAK:
+        return _fp(
+            {
+                "action": "fail",
+                "reason": (
+                    f"Hinge first-contact failed on {streak} cards in a row "
+                    f"({reason}) — stop, nothing more sent ({planner})"
+                ),
+                "planner": planner,
+                "llm_provider": None,
+            },
+            "hinge_fixed_fc_card_fail_streak",
+        )
+    if sheet_open:
+        # Back dismisses the like sheet onto the same Discover card — arm a
+        # follow-up Discover X so we do not re-heart the same profile.
+        bulk["_pending_skip"] = True
+        st["bulk_message_new"] = bulk
+        return _fp(
+            {
+                "action": "press_button",
+                "button": "back",
+                "reason": (
+                    f"Skip this Hinge card after '{reason}' — Back out of the "
+                    f"like sheet, never Send Like / Rose ({planner})"
+                ),
+                "planner": planner,
+                "llm_provider": None,
+            },
+            step,
+        )
+    bulk.pop("_pending_skip", None)
+    st["bulk_message_new"] = bulk
+    return _fp(
+        {
+            "action": "tap",
+            "x": int(SKIP_XY[0]),
+            "y": int(SKIP_XY[1]),
+            "reason": (
+                f"Skip this Hinge card after '{reason}' — tap Discover X "
+                f"(never Rewind / Rose) ({planner})"
+            ),
+            "planner": planner,
+            "llm_provider": None,
+            "_ignore_same_decision": True,
+        },
+        step,
+    )
 
 
 HINGE_PKG = "co.hinge.app"
@@ -576,6 +691,28 @@ def plan_hinge_fixed_first_contact(
     if not _on_likes_you(ui_tree):
         bulk.pop("_likes_you_tries", None)
 
+    # After Back-out of a failed like sheet: advance past this Discover card
+    # via the mapped X (never Rewind). Streak was already counted on Back.
+    if bulk.get("_pending_skip") and not _sheet_open(ui_tree, bulk):
+        why = str(bulk.get("last_skip_reason") or "compose failed")
+        bulk.pop("_pending_skip", None)
+        st["bulk_message_new"] = bulk
+        return _fp(
+            {
+                "action": "tap",
+                "x": int(SKIP_XY[0]),
+                "y": int(SKIP_XY[1]),
+                "reason": (
+                    f"Skip this Hinge card after '{why}' — tap Discover X "
+                    f"(never Rewind / Rose) ({planner})"
+                ),
+                "planner": planner,
+                "llm_provider": None,
+                "_ignore_same_decision": True,
+            },
+            "hinge_fixed_fc_skip_after_back",
+        )
+
     play = hinge_dismiss_play_review(ui_tree, planner=planner)
     if play:
         return play
@@ -632,6 +769,7 @@ def plan_hinge_fixed_first_contact(
             # tapped and Hinge asks "Send a Rose instead?" — confirm the
             # free like with "Send Like anyway" and count it now.
             bulk["done"] = done + 1
+            bulk["card_fail_streak"] = 0
             bulk.update(
                 {
                     "_bc": "",
@@ -640,6 +778,7 @@ def plan_hinge_fixed_first_contact(
                     "heart_tries": 0,
                     "_blind_focus_tries": 0,
                     "_bc_wait": 0,
+                    "_bc_type_tries": 0,
                 }
             )
             _clear_stuck_text(bulk)
@@ -657,6 +796,7 @@ def plan_hinge_fixed_first_contact(
         if compose_box_text(ui_tree).lower() == text.lower():
             # The comment is verified in the box: this tap IS the send.
             bulk["done"] = done + 1
+            bulk["card_fail_streak"] = 0
             bulk["typed"] = False
             bulk["awaiting_sheet"] = False
             bulk["just_sent"] = True
@@ -812,6 +952,7 @@ def plan_hinge_fixed_first_contact(
                 ui_tree, planner, f"first-contact {done + 1}/{target}"
             )
             bulk["done"] = done + 1
+            bulk["card_fail_streak"] = 0
             bulk["typed"] = False
             bulk["awaiting_sheet"] = False
             bulk["just_sent"] = True
@@ -824,24 +965,20 @@ def plan_hinge_fixed_first_contact(
         # The line is not in the box yet: focus it first (tree-verified,
         # not history), then paste it in one commit — never chunked
         # human-paced typing on Discover. Bounded: after 2 failed types,
-        # stop honestly.
+        # skip this card and keep going (streak-capped).
         if not compose_box_focused(ui_tree):
             compose = hinge_find_compose(ui_tree)
             tries = int(bulk.get("focus_tries") or 0) + 1
             bulk["focus_tries"] = tries
             st["bulk_message_new"] = bulk
             if tries > 2:
-                return _fp(
-                    {
-                        "action": "fail",
-                        "reason": (
-                            f"Hinge comment field never took focus "
-                            f"— stop, nothing sent ({planner})"
-                        ),
-                        "planner": planner,
-                        "llm_provider": None,
-                    },
-                    "hinge_fixed_fc_focus_fail",
+                return _skip_current_card(
+                    bulk,
+                    st,
+                    reason="comment field never took focus",
+                    planner=planner,
+                    sheet_open=True,
+                    step="hinge_fixed_fc_focus_fail",
                 )
             xy = compose or COMMENT_XY
             return _fp(
@@ -857,17 +994,13 @@ def plan_hinge_fixed_first_contact(
             )
         tries = int(bulk.get("type_tries") or 0)
         if tries >= 2:
-            return _fp(
-                {
-                    "action": "fail",
-                    "reason": (
-                        f"Hinge comment never landed in the box after 2 tries "
-                        f"— stop, nothing sent ({planner})"
-                    ),
-                    "planner": planner,
-                    "llm_provider": None,
-                },
-                "hinge_fixed_fc_type_fail",
+            return _skip_current_card(
+                bulk,
+                st,
+                reason="comment never landed after 2 tries",
+                planner=planner,
+                sheet_open=True,
+                step="hinge_fixed_fc_type_fail",
             )
         bulk["type_tries"] = tries + 1
         bulk["typed"] = True
@@ -1170,20 +1303,17 @@ def plan_hinge_fixed_first_contact(
     # Photo heart down the ladder: one position per cycle, verified by the
     # sheet opening. Never repeat the same tap — the old code tapped
     # (937, 1356) every cycle and the executor stopped the run at x3.
+    # Exhausted ladder → skip this card (Discover X) and keep going;
+    # a streak of skips still fails the job.
     tries = int(bulk.get("heart_tries") or 0)
     if tries >= len(PHOTO_HEART_LADDER):
-        return _fp(
-            {
-                "action": "fail",
-                "reason": (
-                    f"Hinge photo heart did not open the like sheet after "
-                    f"{tries} positions {PHOTO_HEART_LADDER} — card layout "
-                    f"changed or not on the Discover deck, stop ({planner})"
-                ),
-                "planner": planner,
-                "llm_provider": None,
-            },
-            "hinge_fixed_fc_heart_fail",
+        return _skip_current_card(
+            bulk,
+            st,
+            reason=(f"photo heart did not open like sheet after " f"{tries} positions"),
+            planner=planner,
+            sheet_open=False,
+            step="hinge_fixed_fc_heart_fail",
         )
     heart_y = PHOTO_HEART_LADDER[tries]
     bulk["_heart_y"] = heart_y
@@ -1219,6 +1349,7 @@ HINGE_FIXED_MAP = {
     "comment_xy": COMMENT_XY,
     "discover_tab_xy": DISCOVER_TAB_XY,
     "rose_button_bounds": ROSE_BOUNDS,
+    "skip_xy": SKIP_XY,
 }
 
 
@@ -1258,6 +1389,29 @@ _PANEL_OPEN_VISION = (
 )
 
 
+def _blind_compose_type_keys(
+    text: str, planner: str, *, base: Dict[str, Any], retry: bool = False
+) -> Dict[str, Any]:
+    """Emit the Honeyboard key-by-key type action (never paste / never Shift)."""
+    why = "retry type" if retry else "type"
+    return _fp(
+        {
+            **base,
+            "action": "type_keys",
+            "text": text,
+            "clear_keys": 24,
+            "lower_first": False,
+            "humanize": False,
+            "reason": (
+                f"{'Retry typing' if retry else 'Type'} Hinge comment '{text}' "
+                f"on the keyboard into the focused Add a comment box "
+                f"(inline panel, tree blind; {why}) ({planner})"
+            ),
+        },
+        "hinge_fixed_fc_bc_type",
+    )
+
+
 def _blind_compose_step(
     ui_tree: str,
     history: List[str],
@@ -1292,6 +1446,18 @@ def _blind_compose_step(
             step,
         )
 
+    def _skip_type(why: str, step: str) -> Dict[str, Any]:
+        # Sheet/panel is (or was) open for blind compose — Back out; never
+        # bare-Send Like. Streak-capped so a stuck session still fails.
+        return _skip_current_card(
+            bulk,
+            st,
+            reason=why,
+            planner=planner,
+            sheet_open=True,
+            step=step,
+        )
+
     if phase == "failed":
         return _fail("Hinge blind compose already failed", "hinge_fixed_fc_bc_failed")
 
@@ -1303,37 +1469,36 @@ def _blind_compose_step(
             return None
         bulk["_bc"] = "typed"
         bulk["typed"] = True
+        bulk["_bc_type_tries"] = int(bulk.get("_bc_type_tries") or 0) + 1
         st["bulk_message_new"] = bulk
         # r53 (live 27 Nov 2026): a11y SET_TEXT cannot reach Hinge's comment
         # box (no node), so type it on the on-screen keyboard key by key.
         # Never lower_first / Shift: the empty Add-a-comment box already
         # sentence-shifts; an extra Shift tap cycles to CAPS LOCK (28 Nov).
-        return _fp(
-            {
-                **base,
-                "action": "type_keys",
-                "text": text,
-                "clear_keys": 24,
-                "lower_first": False,
-                "humanize": False,
-                "reason": f"Type Hinge comment '{text}' on the keyboard into the focused "
-                f"Add a comment box (inline panel, tree blind) ({planner})",
-            },
-            "hinge_fixed_fc_bc_type",
-        )
+        return _blind_compose_type_keys(text, planner, base=base)
 
     if phase == "typed":
         landed = any(
             str(h).lower().startswith(f'typed "{text.lower()}"') for h in history[-4:]
         )
         if not landed:
-            return _fail(
-                f"Hinge comment '{text}' did not land in the box",
+            # 30 Nov 2026 (task_b6c2c484973ebdbb): a mid-type TimeoutError
+            # left _bc=typed with no Typed history row; the old path aborted
+            # the whole job. Retry the same key-by-key path (clear_keys
+            # wipes a partial line), then skip the card — never count it.
+            tries = int(bulk.get("_bc_type_tries") or 1)
+            if tries < MAX_BC_TYPE_TRIES and kb:
+                bulk["_bc_type_tries"] = tries + 1
+                bulk["typed"] = True
+                st["bulk_message_new"] = bulk
+                return _blind_compose_type_keys(text, planner, base=base, retry=True)
+            return _skip_type(
+                f"comment '{text}' did not land in the box",
                 "hinge_fixed_fc_bc_type_fail",
             )
         if not kb:
-            return _fail(
-                "Keyboard closed before Send Like — comment box lost focus",
+            return _skip_type(
+                "keyboard closed before Send Like — comment box lost focus",
                 "hinge_fixed_fc_bc_kb_lost",
             )
         bulk["_bc"] = "send_tapped"
@@ -1386,9 +1551,18 @@ def _blind_compose_step(
 
     if phase == "send_tapped":
         if vlast.get("tag") == "hinge_comment_typed" and not vlast.get("ok"):
-            return _fail(
-                f"Screenshot did not show '{text}' in the comment box, Send Like "
-                f"not tapped",
+            # Vision gate blocked Send Like — comment not on screen. Retry
+            # typing once more if budget remains; otherwise skip the card.
+            tries = int(bulk.get("_bc_type_tries") or 1)
+            if tries < MAX_BC_TYPE_TRIES and kb:
+                bulk["_bc"] = "typed"
+                bulk["_bc_type_tries"] = tries + 1
+                bulk["typed"] = True
+                bulk.pop("_vision_last", None)
+                st["bulk_message_new"] = bulk
+                return _blind_compose_type_keys(text, planner, base=base, retry=True)
+            return _skip_type(
+                f"screenshot did not show '{text}' in the comment box",
                 "hinge_fixed_fc_bc_verify_fail",
             )
         if _on_rose_popup(ui_tree):
@@ -1439,12 +1613,14 @@ def _blind_compose_step(
         bulk.update(
             {
                 "done": done,
+                "card_fail_streak": 0,
                 "_bc": "",
                 "typed": False,
                 "awaiting_sheet": False,
                 "heart_tries": 0,
                 "_blind_focus_tries": 0,
                 "_bc_wait": 0,
+                "_bc_type_tries": 0,
             }
         )
         _clear_stuck_text(bulk)

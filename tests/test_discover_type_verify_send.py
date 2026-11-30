@@ -203,10 +203,14 @@ def test_hinge_type_never_lands_never_sends():
     act2 = _hinge(tree, st, ["Opened Hinge", "Type like-sheet comment"])
     assert act2.get("action") == "type"
     assert st["bulk_message_new"]["done"] == 0
+    # After 2 failed types: skip this card (Back), do not abort the job.
     act3 = _hinge(tree, st, ["Opened Hinge", "Type like-sheet comment"])
-    assert act3.get("action") == "fail"
-    assert "never landed" in (act3.get("reason") or "")
+    assert act3.get("action") == "press_button"
+    assert act3.get("button") == "back"
+    assert act3.get("fastpath_step") == "hinge_fixed_fc_type_fail"
     assert st["bulk_message_new"]["done"] == 0
+    assert st["bulk_message_new"]["card_fail_streak"] == 1
+    assert st["bulk_message_new"].get("_pending_skip") is True
 
 
 def test_hinge_unfocused_box_gets_focus_tap_first():
