@@ -176,3 +176,84 @@ def test_message_sent_toast_counts():
 
 def test_steps_detail_keep_covers_ten_cards():
     assert ca.STEPS_DETAIL_KEEP >= 120
+
+
+def test_after_two_fails_rotates_to_shortest_eligible_template(monkeypatch):
+    """2 failed exact types → clear + shortest other saved template (no paste)."""
+    from backend.yubo_card_first_contact import _shortest_alternate_opener
+
+    monkeypatch.setattr(
+        "mobilerun.dating.openers.bucket_for_local_time", lambda now=None: "evening"
+    )
+
+    long = "Good evening beautiful, what was the best part of your day?"
+    short = "Hi"
+    mid = "Hey there friend"
+    lib = {
+        "templates": [
+            {"id": "long", "text": long, "bucket": "evening", "enabled": True},
+            {"id": "mid", "text": mid, "bucket": "any", "enabled": True},
+            {"id": "short", "text": short, "bucket": "any", "enabled": True},
+            {
+                "id": "morning_only",
+                "text": "x",
+                "bucket": "morning",
+                "enabled": True,
+            },
+        ]
+    }
+    st: dict = {
+        "opener_library": lib,
+        "yubo_card": {
+            "sent": 0,
+            "cards": 1,
+            "phase": "open",
+            "text": long,
+            "template_id": "long",
+            "typed_n": 0,
+        },
+    }
+    # Unit: shortest alternate prefers "Hi" over mid among evening/any
+    alt = _shortest_alternate_opener(st["yubo_card"], st)
+    assert alt == short
+    assert st["yubo_card"]["template_id"] == "short"
+
+    # Planner: after 2 type fails on long, rotate to shortest
+    st2: dict = {
+        "opener_library": lib,
+        "yubo_card": {
+            "sent": 0,
+            "cards": 1,
+            "phase": "open",
+            "text": long,
+            "template_id": "long",
+            "typed_n": 0,
+            "card": "Jade",
+        },
+    }
+    a = plan_yubo_card_first_contact(
+        INSTR, DIRECT, [], state=st2, message=long, target=2
+    )
+    if a["fastpath_step"] == "yubo_card_select_direct":
+        a = plan_yubo_card_first_contact(
+            INSTR, DIRECT, [], state=st2, message=long, target=2
+        )
+    assert a["fastpath_step"] == "yubo_card_type"
+    assert a["text"] == long
+    plan_yubo_card_first_contact(INSTR, DIRECT, [], state=st2, message=long, target=2)
+    a = plan_yubo_card_first_contact(
+        INSTR, DIRECT, [], state=st2, message=long, target=2
+    )
+    assert a["fastpath_step"] == "yubo_card_type_rotate"
+    assert a.get("clear") is True
+    assert a["text"] == short
+    assert st2["yubo_card"].get("rotated_opener") is True
+    assert "humanize" not in a  # cloud defaults humanize=True; never False
+    # Alternate also fails twice → skip
+    plan_yubo_card_first_contact(INSTR, DIRECT, [], state=st2, message=long, target=2)
+    a = plan_yubo_card_first_contact(
+        INSTR, DIRECT, [], state=st2, message=long, target=2
+    )
+    assert a["fastpath_step"] == "yubo_card_skip_current"
+    assert st2["yubo_card"]["sent"] == 0
+    assert not st2["yubo_card"].get("text")
