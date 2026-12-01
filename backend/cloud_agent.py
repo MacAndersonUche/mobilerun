@@ -372,12 +372,24 @@ def _gemini_models() -> List[str]:
     return out
 
 
-def _call_gemini(user_prompt: str) -> str:
+def _call_gemini(user_prompt: str, image_b64: Optional[str] = None) -> str:
     key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     if not key:
         raise RuntimeError("No Gemini/Google API key configured on the backend")
+    parts: List[Dict[str, Any]] = [{"text": user_prompt}]
+    if image_b64:
+        # Vision: raw base64 JPEG (no data: prefix). camelCase matches the
+        # existing generationConfig style this helper already sends.
+        parts.append(
+            {
+                "inlineData": {
+                    "mimeType": "image/jpeg",
+                    "data": image_b64,
+                }
+            }
+        )
     body = {
-        "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+        "contents": [{"role": "user", "parts": parts}],
         "generationConfig": {"temperature": 0.2, "maxOutputTokens": 512},
     }
     last_err: Optional[Exception] = None
@@ -417,15 +429,71 @@ def _call_gemini(user_prompt: str) -> str:
             last_err = e
             logger.warning("Gemini model %s error: %s; trying next", model, e)
             continue
-        parts = (data.get("candidates") or [{}])[0].get("content", {}).get(
+        parts_out = (data.get("candidates") or [{}])[0].get("content", {}).get(
             "parts"
         ) or []
-        text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
+        text = "".join(p.get("text", "") for p in parts_out if isinstance(p, dict))
         if not text.strip():
             last_err = RuntimeError(f"Empty LLM response from {model}: {data}")
             continue
         return text
     raise RuntimeError(f"All Gemini models failed: {last_err}")
+
+
+def _call_vision_yes_no(prompt: str, image_b64: str) -> Dict[str, Any]:
+    """YES/NO screenshot check with OpenAI → Gemini fallback.
+
+    Returns ``ok`` (response starts with YES), ``raw`` (trimmed reply),
+    ``provider`` (``openai`` / ``gemini`` / None), and ``error`` when every
+    provider failed (429 / 5xx / timeout / missing key / network). Callers
+    must treat a non-empty ``error`` as an API failure — never as a visual
+    NO that would wipe and retype an already-landed comment.
+    """
+    errors: List[str] = []
+    providers: List[str] = []
+    if os.environ.get("OPENAI_API_KEY"):
+        providers.append("openai")
+    if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
+        providers.append("gemini")
+    if not providers:
+        return {
+            "ok": False,
+            "raw": "",
+            "provider": None,
+            "error": "vision_api_unavailable: no OPENAI_API_KEY / GEMINI_API_KEY",
+        }
+
+    for prov in providers:
+        try:
+            if prov == "openai":
+                raw = (_call_openai(prompt, image_b64=image_b64) or "").strip()
+            else:
+                raw = (_call_gemini(prompt, image_b64=image_b64) or "").strip()
+        except Exception as exc:
+            msg = f"{prov}: {exc}"
+            errors.append(msg)
+            logger.warning("vision check %s failed, trying next: %s", prov, exc)
+            continue
+        if not raw:
+            errors.append(f"{prov}: empty response")
+            logger.warning("vision check %s returned empty; trying next", prov)
+            continue
+        ok = raw.upper().startswith("YES")
+        logger.info("vision check answered via %s: %s", prov, raw[:40])
+        return {
+            "ok": ok,
+            "raw": raw,
+            "provider": prov,
+            "error": None,
+        }
+
+    detail = "; ".join(errors) or "no providers"
+    return {
+        "ok": False,
+        "raw": "",
+        "provider": None,
+        "error": f"vision_api_unavailable: {detail}"[:400],
+    }
 
 
 def _openai_model() -> str:
@@ -2791,10 +2859,11 @@ def plan_next_action(
     providers: List[str] = []
     if prefer_openai and os.environ.get("OPENAI_API_KEY"):
         providers.append("openai")
-    if not image_b64 and (
-        os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-    ):
-        providers.append("gemini")
+    # Gemini supports vision via inlineData — keep it as OpenAI fallback
+    # even when a screenshot is attached (was text-only before).
+    if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
+        if "gemini" not in providers:
+            providers.append("gemini")
     if "openai" not in providers and os.environ.get("OPENAI_API_KEY"):
         providers.append("openai")
 
@@ -2803,7 +2872,7 @@ def plan_next_action(
             break
         try:
             if prov == "gemini":
-                raw = _call_gemini(SYSTEM_PROMPT + "\n\n" + user)
+                raw = _call_gemini(SYSTEM_PROMPT + "\n\n" + user, image_b64=image_b64)
                 provider_used = "gemini"
             else:
                 raw = _call_openai(user, image_b64=image_b64)
@@ -7186,41 +7255,72 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
         # ``_vision_gate`` a NO replaces the action with a wait and the
         # planner stops honestly next cycle. Result goes to
         # state["bulk_message_new"]["_vision_last"].
+        # OpenAI → Gemini fallback (2026-12-01 task_a0881dfee164be6d): a
+        # 429/empty OpenAI reply must not look like a visual NO.
         if isinstance(action, dict) and action.get("_vision_check"):
-            _vok, _vraw = False, ""
+            _vok, _vraw, _verr, _vprov = False, "", None, None
             try:
                 _vimg = _fetch_screenshot_b64(device_id, job=job)
-                if _vimg:
-                    _vraw = (
-                        _call_openai(str(action["_vision_check"]), image_b64=_vimg)
-                        or ""
-                    ).strip()
-                    _vok = _vraw.upper().startswith("YES")
-            except Exception as _verr:
-                logger.warning("vision gate failed: %s", _verr)
+                if not _vimg:
+                    _verr = "vision_api_unavailable: screenshot fetch failed"
+                else:
+                    _vres = _call_vision_yes_no(str(action["_vision_check"]), _vimg)
+                    _vok = bool(_vres.get("ok"))
+                    _vraw = str(_vres.get("raw") or "")
+                    _verr = _vres.get("error")
+                    _vprov = _vres.get("provider")
+            except Exception as _vexc:
+                logger.warning("vision gate failed: %s", _vexc)
+                _verr = f"vision_api_unavailable: {_vexc}"[:400]
             _vb = state.setdefault("bulk_message_new", {})
             if isinstance(_vb, dict):
                 _vb["_vision_last"] = {
                     "ok": _vok,
                     "raw": _vraw[:80],
                     "tag": str(action.get("_vision_tag") or ""),
+                    "provider": _vprov,
+                    "error": (str(_verr)[:200] if _verr else None),
+                    "api_error": bool(_verr),
                 }
-            history.append(
-                f"vision_check[{action.get('_vision_tag') or ''}]="
-                f"{'YES' if _vok else 'NO'} ({_vraw[:40]})"
-            )
+            if _verr:
+                history.append(
+                    f"vision_check[{action.get('_vision_tag') or ''}]="
+                    f"ERROR ({str(_verr)[:60]})" + (f" via {_vprov}" if _vprov else "")
+                )
+            else:
+                history.append(
+                    f"vision_check[{action.get('_vision_tag') or ''}]="
+                    f"{'YES' if _vok else 'NO'} ({_vraw[:40]})"
+                    + (f" via {_vprov}" if _vprov else "")
+                )
             if action.get("_vision_gate") and not _vok:
-                action = {
-                    "action": "wait",
-                    "seconds": 0.5,
-                    "delay_s": 0.5,
-                    "reason": (
-                        f"Screenshot check failed ({action.get('_vision_tag')}) "
-                        f"— tap not made ({planner})"
-                    ),
-                    "planner": action.get("planner") or planner,
-                    "llm_provider": None,
-                }
+                if _verr:
+                    # API/provider failure — do not pretend the comment is
+                    # missing; leave a wait so the planner can fail cleanly
+                    # without clear_keys + retype.
+                    action = {
+                        "action": "wait",
+                        "seconds": 0.5,
+                        "delay_s": 0.5,
+                        "reason": (
+                            f"Vision API unavailable ({action.get('_vision_tag')}) "
+                            f"— tap not made ({planner})"
+                        ),
+                        "planner": action.get("planner") or planner,
+                        "llm_provider": _vprov,
+                    }
+                else:
+                    action = {
+                        "action": "wait",
+                        "seconds": 0.5,
+                        "delay_s": 0.5,
+                        "reason": (
+                            f"Screenshot check failed ({action.get('_vision_tag')}) "
+                            f"— tap not made ({planner})"
+                        ),
+                        "planner": action.get("planner") or planner,
+                        "llm_provider": _vprov,
+                    }
                 kind = "wait"
                 reason = str(action["reason"])
         try:
