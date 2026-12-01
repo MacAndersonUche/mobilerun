@@ -210,6 +210,7 @@ def _reset_card_compose_state(bulk: Dict[str, Any]) -> None:
     bulk.pop("_sheet_vision_tries", None)
     bulk.pop("_vision_last", None)
     bulk.pop("_heart_y", None)
+    bulk.pop("_pending_skip_kb_done", None)
     # Re-arm deck wait so the next heart does not fire into a mid-skip frame.
     bulk.pop("_discover_waited", None)
     # A clean skip advances past the stuck card — recovery cycles can reset.
@@ -256,6 +257,7 @@ def _skip_current_card(
         # Back dismisses the like sheet onto the same Discover card — arm a
         # follow-up Discover X so we do not re-heart the same profile.
         bulk["_pending_skip"] = True
+        bulk.pop("_pending_skip_kb_done", None)
         st["bulk_message_new"] = bulk
         return _fp(
             {
@@ -750,9 +752,30 @@ def plan_hinge_fixed_first_contact(
 
     # After Back-out of a failed like sheet: advance past this Discover card
     # via the mapped X (never Rewind). Streak was already counted on Back.
+    # If the keyboard is still up after Back, press Back again first so the
+    # Discover X tap is not blocked by the tap firewall (2026-12-01
+    # task_a0881dfee164be6d).
     if bulk.get("_pending_skip") and not _sheet_open(ui_tree, bulk):
         why = str(bulk.get("last_skip_reason") or "compose failed")
+        if _keyboard_up(ui_tree) and not bulk.get("_pending_skip_kb_done"):
+            # One extra Back to hide the IME; then Discover X next cycle.
+            bulk["_pending_skip_kb_done"] = True
+            st["bulk_message_new"] = bulk
+            return _fp(
+                {
+                    "action": "press_button",
+                    "button": "back",
+                    "reason": (
+                        f"Dismiss keyboard before Discover X skip after "
+                        f"'{why}' ({planner})"
+                    ),
+                    "planner": planner,
+                    "llm_provider": None,
+                },
+                "hinge_fixed_fc_skip_dismiss_kb",
+            )
         bulk.pop("_pending_skip", None)
+        bulk.pop("_pending_skip_kb_done", None)
         st["bulk_message_new"] = bulk
         return _fp(
             {
@@ -1423,13 +1446,15 @@ def _keyboard_up(tree: str) -> bool:
 def _vision_answer(bulk: Dict[str, Any], tag: str) -> Optional[bool]:
     """YES/NO from the last screenshot check, or None if missing/failed.
 
-    An empty raw string is a failed call, not a NO — never treat that
-    as evidence the sheet is (or is not) open.
+    An empty raw string or an API/provider error is a failed call, not a
+    NO — never treat that as evidence the sheet is (or is not) open.
     """
     vlast = (
         bulk.get("_vision_last") if isinstance(bulk.get("_vision_last"), dict) else {}
     )
     if vlast.get("tag") != tag:
+        return None
+    if vlast.get("api_error") or vlast.get("error"):
         return None
     if not str(vlast.get("raw") or "").strip():
         return None
@@ -1612,8 +1637,21 @@ def _blind_compose_step(
 
     if phase == "send_tapped":
         if vlast.get("tag") == "hinge_comment_typed" and not vlast.get("ok"):
-            # Vision gate blocked Send Like — comment not on screen. Retry
-            # typing once more if budget remains; otherwise skip the card.
+            # API / provider failure (429, empty, both OpenAI+Gemini down):
+            # the comment may already be in the box — never clear_keys +
+            # retype a valid line. Fail cleanly so credits can be fixed.
+            api_err = bool(vlast.get("api_error") or vlast.get("error"))
+            if not api_err and not str(vlast.get("raw") or "").strip():
+                api_err = True
+            if api_err:
+                detail = str(vlast.get("error") or "vision_api_unavailable").strip()
+                return _fail(
+                    f"vision_api_unavailable — cannot verify comment "
+                    f"'{text}' ({detail})",
+                    "hinge_fixed_fc_bc_vision_api",
+                )
+            # Genuine visual NO — comment not on screen. Retry typing once
+            # more if budget remains; otherwise skip the card.
             tries = int(bulk.get("_bc_type_tries") or 1)
             if tries < MAX_BC_TYPE_TRIES and kb:
                 bulk["_bc"] = "typed"
