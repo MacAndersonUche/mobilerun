@@ -16,44 +16,47 @@ icebreakers, They liked you, Boost/rocket, or send when allowance is 0.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
     from dm_heuristics import (
-        DM_APP_PROFILES,
         _fp,
         _parse_compact_nodes,
         _tree_id_center,
+        hily_back_from_photo_viewer,
         hily_close_mbm,
         hily_dismiss_popup,
+        hily_first_grid_tile_center,
         hily_mbm_allowance,
+        hily_on_chats_list,
         hily_on_mbm,
         hily_on_photo_viewer,
         hily_on_profile_sheet,
-        hily_back_from_photo_viewer,
-        hily_first_grid_tile_center,
-        hily_on_chats_list,
         hily_on_top_picks_grid,
     )
 except ImportError:  # pragma: no cover
     from backend.dm_heuristics import (  # type: ignore
-        DM_APP_PROFILES,
         _fp,
         _parse_compact_nodes,
         _tree_id_center,
+        hily_back_from_photo_viewer,
         hily_close_mbm,
         hily_dismiss_popup,
+        hily_first_grid_tile_center,
         hily_mbm_allowance,
+        hily_on_chats_list,
         hily_on_mbm,
         hily_on_photo_viewer,
         hily_on_profile_sheet,
-        hily_back_from_photo_viewer,
-        hily_first_grid_tile_center,
-        hily_on_chats_list,
         hily_on_top_picks_grid,
     )
 
 PLANNER = "hily_fixed_first_contact_no_llm_handoff"
+HILY_PKG = "com.hily.app"
+# Bounded opens when the phone is still on another app (e.g. Hinge left over
+# from the previous Best Apps step — 2026-12-01 task_06c718018b6bd241).
+MAX_HILY_OPEN_TRIES = 3
 MESSAGE_BANK = (
     "hey how are you",
     "hi miss you look beautiful",
@@ -115,6 +118,39 @@ def _clear_stuck_text(bulk: Dict[str, Any]) -> None:
     except ImportError:  # pragma: no cover
         from dating.openers import clear_sticky_opener  # type: ignore
     clear_sticky_opener(bulk)
+
+
+def _is_hily_companion_pkg(pkg: str) -> bool:
+    p = (pkg or "").lower().strip()
+    if not p:
+        return True
+    if p in ("com.android.systemui", "com.samsung.android.honeyboard"):
+        return True
+    if "honeyboard" in p or "inputmethod" in p:
+        return True
+    if "mobilerun.selfhosted" in p or p.endswith(".selfhosted"):
+        return True
+    return False
+
+
+def _foreign_tree(tree: str, reported_package: str = "") -> str:
+    """Non-Hily foreground package ('' when Hily is present / unknown)."""
+    m = re.search(r'\bpackages="([^"]*)"', tree or "")
+    pkgs = [p.strip() for p in m.group(1).split(",") if p.strip()] if m else []
+    if HILY_PKG in pkgs:
+        return ""
+    non_companion = [p for p in pkgs if not _is_hily_companion_pkg(p)]
+    if non_companion:
+        return non_companion[0]
+    rep = (reported_package or "").strip()
+    if rep and HILY_PKG not in rep.lower() and not _is_hily_companion_pkg(rep):
+        # Tree missing packages= but job/device reported another app FG
+        # (Best Apps handoff still on Hinge).
+        return rep
+    if pkgs and not non_companion:
+        # Helper / IME only — treat as not-yet-Hily so we open Hily.
+        return pkgs[0]
+    return ""
 
 
 def _blob(tree: str) -> str:
@@ -262,8 +298,7 @@ def _message_limit_dismiss_action(
                 "action": "press_button",
                 "button": "back",
                 "reason": (
-                    f"{reason_prefix} — Back (no X), never Continue / "
-                    f"Major Crush packs ({planner})"
+                    f"{reason_prefix} — Back (no X), never Continue / Major Crush packs ({planner})"
                 ),
                 "planner": planner,
                 "llm_provider": None,
@@ -280,8 +315,7 @@ def _message_limit_dismiss_action(
                 "x": int(ox),
                 "y": int(oy),
                 "reason": (
-                    f"{reason_prefix} — tap outside top (never Continue / "
-                    f"packs) ({planner})"
+                    f"{reason_prefix} — tap outside top (never Continue / packs) ({planner})"
                 ),
                 "planner": planner,
                 "llm_provider": None,
@@ -320,7 +354,7 @@ def _message_limit_done(
     bulk.pop("_limit_dismiss", None)
     _clear_stuck_text(bulk)
     st["bulk_message_new"] = bulk
-    why = f"Hily message limit reached, switched to likes"
+    why = "Hily message limit reached, switched to likes"
     if extra:
         why = f"{why} {extra}"
     why = f"{why} ({done}/{cap} sent) ({planner})"
@@ -420,8 +454,7 @@ def plan_hily_fixed_first_contact(
             {
                 "action": "done",
                 "reason": (
-                    f"Hily first-contact finished {done}/{cap} "
-                    f"(daily cap {DAILY_CAP}) ({planner})"
+                    f"Hily first-contact finished {done}/{cap} (daily cap {DAILY_CAP}) ({planner})"
                 ),
                 "planner": planner,
                 "llm_provider": None,
@@ -429,6 +462,46 @@ def plan_hily_fixed_first_contact(
             },
             "hily_fixed_fc_done",
         )
+
+    # 2026-12-01 (task_06c718018b6bd241): Best Apps started Hily 1s after
+    # Hinge hit the 600s wall while the phone was still on co.hinge.app.
+    # History had no "Opened Hily"; every step tapped Activity coords on
+    # Hinge → foreign overlay Back → fail. Launch Hily first whenever the
+    # foreground is not Hily (fallback only — never replaces a working open).
+    foreign = _foreign_tree(ui_tree, reported_package=package)
+    if foreign:
+        n_open = int(bulk.get("_hily_open_n") or 0) + 1
+        bulk["_hily_open_n"] = n_open
+        st["bulk_message_new"] = bulk
+        if n_open > MAX_HILY_OPEN_TRIES:
+            return _fp(
+                {
+                    "action": "fail",
+                    "reason": (
+                        f"Hily did not open (still on {foreign}) after "
+                        f"{MAX_HILY_OPEN_TRIES} tries — stop, nothing sent "
+                        f"({planner})"
+                    ),
+                    "planner": planner,
+                    "llm_provider": None,
+                },
+                "hily_fixed_fc_open_fail",
+            )
+        return _fp(
+            {
+                "action": "open_app",
+                "app": "Hily",
+                "package": HILY_PKG,
+                "reason": (
+                    f"Foreground is {foreign}, not Hily — open Hily before "
+                    f"any Activity / Likes-sent tap ({planner})"
+                ),
+                "planner": planner,
+                "llm_provider": None,
+            },
+            "hily_fixed_fc_open",
+        )
+    bulk.pop("_hily_open_n", None)
 
     # Navigation landed — the tab-tap counters below reset. (25 Nov 2026:
     # the Activity / Likes-sent taps used to repeat every cycle when they
@@ -531,7 +604,7 @@ def plan_hily_fixed_first_contact(
                 "action": "press_button",
                 "button": "back",
                 "reason": (
-                    f"Close Hily Crush/profile sheet — never deck Crush " f"({planner})"
+                    f"Close Hily Crush/profile sheet — never deck Crush ({planner})"
                 ),
                 "planner": planner,
                 "llm_provider": None,
@@ -559,9 +632,7 @@ def plan_hily_fixed_first_contact(
             {
                 "action": "press_button",
                 "button": "back",
-                "reason": (
-                    f"Hily first-contact paywall — Back, never pay " f"({planner})"
-                ),
+                "reason": (f"Hily first-contact paywall — Back, never pay ({planner})"),
                 "planner": planner,
                 "llm_provider": None,
                 "stopped_reason": "paywall",
@@ -576,8 +647,7 @@ def plan_hily_fixed_first_contact(
             {
                 "action": "done",
                 "reason": (
-                    f"Hily first-contact skipped — no saved templates "
-                    f"({done}/{cap}) ({planner})"
+                    f"Hily first-contact skipped — no saved templates ({done}/{cap}) ({planner})"
                 ),
                 "planner": planner,
                 "llm_provider": None,
@@ -618,8 +688,7 @@ def plan_hily_fixed_first_contact(
             closed = hily_close_mbm(ui_tree, planner=planner)
             if closed:
                 closed["reason"] = (
-                    f"Hily Message Before Match allowance is 0 — close, "
-                    f"never pay ({planner})"
+                    f"Hily Message Before Match allowance is 0 — close, never pay ({planner})"
                 )
                 closed["stopped_reason"] = "allowance_exhausted"
                 return closed
@@ -628,8 +697,7 @@ def plan_hily_fixed_first_contact(
                     "action": "press_button",
                     "button": "back",
                     "reason": (
-                        f"Hily Message Before Match allowance is 0 — Back, "
-                        f"never pay ({planner})"
+                        f"Hily Message Before Match allowance is 0 — Back, never pay ({planner})"
                     ),
                     "planner": planner,
                     "llm_provider": None,
@@ -709,8 +777,7 @@ def plan_hily_fixed_first_contact(
                     "action": "press_button",
                     "button": "back",
                     "reason": (
-                        f"Refuse Hily deck Crush coords — never send there "
-                        f"({planner})"
+                        f"Refuse Hily deck Crush coords — never send there ({planner})"
                     ),
                     "planner": planner,
                     "llm_provider": None,
@@ -764,8 +831,7 @@ def plan_hily_fixed_first_contact(
                 "x": int(send[0]),
                 "y": int(send[1]),
                 "reason": (
-                    f"Hily Send first-contact {done + 1}/{cap} "
-                    f"— never Crush ({planner})"
+                    f"Hily Send first-contact {done + 1}/{cap} — never Crush ({planner})"
                 ),
                 "planner": planner,
                 "llm_provider": None,
@@ -807,8 +873,7 @@ def plan_hily_fixed_first_contact(
                 "x": int(req[0]),
                 "y": int(req[1]),
                 "reason": (
-                    f"Open Hily Likes-sent chat_request for first-contact "
-                    f"({planner})"
+                    f"Open Hily Likes-sent chat_request for first-contact ({planner})"
                 ),
                 "planner": planner,
                 "llm_provider": None,
@@ -936,8 +1001,7 @@ def plan_hily_fixed_first_contact(
                     "y2": 900,
                     "duration_ms": 450,
                     "reason": (
-                        f"Scroll Hily Likes sent for more envelopes "
-                        f"({done}/{cap} sent) ({planner})"
+                        f"Scroll Hily Likes sent for more envelopes ({done}/{cap} sent) ({planner})"
                     ),
                     "planner": planner,
                     "llm_provider": None,
@@ -985,8 +1049,7 @@ def plan_hily_fixed_first_contact(
             {
                 "action": "fail",
                 "reason": (
-                    f"Hily Activity tab did not open after 3 taps — stop, "
-                    f"nothing sent ({planner})"
+                    f"Hily Activity tab did not open after 3 taps — stop, nothing sent ({planner})"
                 ),
                 "planner": planner,
                 "llm_provider": None,
@@ -998,9 +1061,7 @@ def plan_hily_fixed_first_contact(
             "action": "tap",
             "x": ACTIVITY_TAB_XY[0],
             "y": ACTIVITY_TAB_XY[1],
-            "reason": (
-                f"Open Hily Activity for Likes-sent first-contact " f"({planner})"
-            ),
+            "reason": (f"Open Hily Activity for Likes-sent first-contact ({planner})"),
             "planner": planner,
             "llm_provider": None,
         },

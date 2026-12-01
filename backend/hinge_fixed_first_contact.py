@@ -44,7 +44,6 @@ from typing import Any, Dict, List, Optional
 
 try:
     from dm_heuristics import (
-        DM_APP_PROFILES,
         _compose_editable,
         _fp,
         _parse_compact_nodes,
@@ -60,7 +59,6 @@ try:
     )
 except ImportError:  # pragma: no cover
     from backend.dm_heuristics import (  # type: ignore
-        DM_APP_PROFILES,
         _compose_editable,
         _fp,
         _parse_compact_nodes,
@@ -107,6 +105,10 @@ SKIP_XY = (115, 2000)
 MAX_BC_TYPE_TRIES = 2
 # Consecutive skipped/failed cards before stopping the job (matches FB).
 MAX_CARD_FAIL_STREAK = 3
+# Foreign-tree → reopen cycles before failing cleanly. Sticky across brief
+# Hinge flashes so a launcher↔heart↔overlay loop cannot burn the 600s wall
+# (2026-12-01 Best Apps task_4620eb22bf0f37f6).
+MAX_FOREIGN_RECOVER_CYCLES = 6
 
 # Full paywalls / rose confirms — Back, never tap. On-card chrome such as
 # the Dating Intent chip must not abort. Likes You "Boost" / "Upgrade to
@@ -170,6 +172,13 @@ def _clear_stuck_text(bulk: Dict[str, Any]) -> None:
     clear_sticky_opener(bulk)
 
 
+def _clear_foreign_recover(bulk: Dict[str, Any]) -> None:
+    """Confirmed send / clean progress — allow foreign recovery again."""
+    bulk.pop("_foreign_cycle_n", None)
+    bulk.pop("_foreign_n", None)
+    bulk.pop("_preserve_heart_tries", None)
+
+
 def _note_skip(bulk: Dict[str, Any], *, reason: str, name: str = "") -> None:
     try:
         from messaging_skip_fallback import note_contact_skip
@@ -203,6 +212,8 @@ def _reset_card_compose_state(bulk: Dict[str, Any]) -> None:
     bulk.pop("_heart_y", None)
     # Re-arm deck wait so the next heart does not fire into a mid-skip frame.
     bulk.pop("_discover_waited", None)
+    # A clean skip advances past the stuck card — recovery cycles can reset.
+    _clear_foreign_recover(bulk)
     _clear_stuck_text(bulk)
 
 
@@ -281,6 +292,20 @@ def _skip_current_card(
 HINGE_PKG = "co.hinge.app"
 
 
+def _is_companion_pkg(pkg: str) -> bool:
+    """System UI, IME, or our own helper — not a foreign dating app."""
+    p = (pkg or "").lower().strip()
+    if not p:
+        return True
+    if p in ("com.android.systemui", "com.samsung.android.honeyboard"):
+        return True
+    if "honeyboard" in p or "inputmethod" in p:
+        return True
+    if "mobilerun.selfhosted" in p or p.endswith(".selfhosted"):
+        return True
+    return False
+
+
 def _foreign_tree(tree: str) -> str:
     """Package of a tree that is not Hinge's ('' when it is Hinge's or
     unknown). Uses the hierarchy ``packages`` attribute only."""
@@ -290,12 +315,16 @@ def _foreign_tree(tree: str) -> str:
     pkgs = [p.strip() for p in m.group(1).split(",") if p.strip()]
     if not pkgs or HINGE_PKG in pkgs:
         return ""
-    # System UI alone (notification shade / IME) is not a foreign app
-    if all(
-        p in ("com.android.systemui", "com.samsung.android.honeyboard") for p in pkgs
-    ):
+    # System UI / IME / our helper alone is not a foreign dating app —
+    # wait for Hinge's tree (or reopen) instead of tapping off it.
+    non_companion = [p for p in pkgs if not _is_companion_pkg(p)]
+    if not non_companion:
+        # Helper-only FG after a kick-out: still recover via reopen, but do
+        # not treat it as a random third-party app name in the reason.
+        if any(_is_companion_pkg(p) for p in pkgs):
+            return pkgs[0]
         return ""
-    return pkgs[0]
+    return non_companion[0]
 
 
 def in_rose_bounds(x: int, y: int) -> bool:
@@ -358,15 +387,13 @@ def _off_discover(tree: str) -> Optional[str]:
     if not (tree or "").strip() or hinge_on_like_sheet(tree):
         return None
     try:
-        from dm_heuristics import (
-            _parse_compact_nodes as _pc,
-            hinge_on_matches as _hom,
-        )
+        from dm_heuristics import _parse_compact_nodes as _pc
+        from dm_heuristics import hinge_on_matches as _hom
     except ImportError:  # pragma: no cover
         from backend.dm_heuristics import (  # type: ignore
             _parse_compact_nodes as _pc,
-            hinge_on_matches as _hom,
         )
+        from backend.dm_heuristics import hinge_on_matches as _hom
     nodes = _pc(tree)
     labels = [
         (
@@ -491,8 +518,7 @@ def _rose_popup_anyway(tree: str, planner: str) -> Optional[Dict[str, Any]]:
             "x": int(xy[0]),
             "y": int(xy[1]),
             "reason": (
-                f"Hinge Rose popup — Send Like anyway (never Send a Rose) "
-                f"({planner})"
+                f"Hinge Rose popup — Send Like anyway (never Send a Rose) ({planner})"
             ),
             "planner": planner,
             "llm_provider": None,
@@ -528,7 +554,7 @@ def _send_like_action(tree: str, planner: str, reason_suffix: str) -> Dict[str, 
             "x": SEND_LIKE_XY[0],
             "y": SEND_LIKE_XY[1],
             "reason": (
-                f"Hinge Send Like {reason_suffix} (map xy) " f"— never Rose ({planner})"
+                f"Hinge Send Like {reason_suffix} (map xy) — never Rose ({planner})"
             ),
             "planner": planner,
             "llm_provider": None,
@@ -560,7 +586,7 @@ def _leave_likes_you(
         )
     act = hinge_open_discover_tab(planner=planner, tree=tree)
     act["reason"] = (
-        f"Leave Hinge Likes You (Boost/HingeX showing) → Discover " f"({planner})"
+        f"Leave Hinge Likes You (Boost/HingeX showing) → Discover ({planner})"
     )
     return act
 
@@ -589,8 +615,7 @@ def plan_hinge_fixed_first_contact(
             {
                 "action": "done",
                 "reason": (
-                    f"Hinge first-contact finished {done}/{target} "
-                    f"— never Rose ({planner})"
+                    f"Hinge first-contact finished {done}/{target} — never Rose ({planner})"
                 ),
                 "planner": planner,
                 "llm_provider": None,
@@ -606,18 +631,25 @@ def plan_hinge_fixed_first_contact(
     # "heart" into Matches and then "focused" (540, 437) — a match row.
     # A tree from another app is stale: wait for Hinge's own tree, then
     # reopen Hinge (bounded). Never tap Hinge coordinates off a foreign tree.
+    #
+    # 2026-12-01: `_foreign_n` used to reset whenever a Hinge tree briefly
+    # appeared, so launcher → wait → reopen → heart → overlay Back →
+    # launcher could burn the full 600s wall. `_foreign_cycle_n` is sticky
+    # across those flashes and only clears on a confirmed send / skip.
     foreign = _foreign_tree(ui_tree)
     if foreign:
         n_f = int(bulk.get("_foreign_n") or 0) + 1
         bulk["_foreign_n"] = n_f
+        cycles = int(bulk.get("_foreign_cycle_n") or 0)
         st["bulk_message_new"] = bulk
-        if n_f > 6:
+        if cycles >= MAX_FOREIGN_RECOVER_CYCLES or n_f > 6:
             return _fp(
                 {
                     "action": "fail",
                     "reason": (
-                        f"Hinge never showed its own screen (still {foreign}) "
-                        f"— stop, nothing sent ({planner})"
+                        f"Hinge recovery loop stuck on {foreign} "
+                        f"(cycle {cycles}/{MAX_FOREIGN_RECOVER_CYCLES}) "
+                        f"— stop, nothing more sent ({planner})"
                     ),
                     "planner": planner,
                     "llm_provider": None,
@@ -625,6 +657,11 @@ def plan_hinge_fixed_first_contact(
                 "hinge_fixed_fc_foreign_fail",
             )
         if n_f % 3 == 0:
+            # Count a sticky reopen cycle; keep heart-ladder progress so an
+            # exhausted ladder can still skip after we land back on Hinge.
+            bulk["_foreign_cycle_n"] = cycles + 1
+            bulk["_preserve_heart_tries"] = True
+            st["bulk_message_new"] = bulk
             return _fp(
                 {
                     "action": "open_app",
@@ -632,7 +669,8 @@ def plan_hinge_fixed_first_contact(
                     "package": HINGE_PKG,
                     "reason": (
                         f"Screen still reads {foreign}, not Hinge — reopen "
-                        f"Hinge ({planner})"
+                        f"Hinge (recover cycle {cycles + 1}/"
+                        f"{MAX_FOREIGN_RECOVER_CYCLES}) ({planner})"
                     ),
                     "planner": planner,
                     "llm_provider": None,
@@ -653,7 +691,26 @@ def plan_hinge_fixed_first_contact(
             },
             "hinge_fixed_fc_foreign_wait",
         )
+    # Clear only the within-bout foreign streak; keep `_foreign_cycle_n`
+    # until a confirmed send or a clean card skip advances the deck.
     bulk.pop("_foreign_n", None)
+
+    # Exhausted photo-heart ladder → Discover X skip as soon as we are back
+    # on a Hinge tree (before reopen can wipe heart_tries as "stale").
+    if int(bulk.get("heart_tries") or 0) >= len(PHOTO_HEART_LADDER) and not _sheet_open(
+        ui_tree, bulk
+    ):
+        return _skip_current_card(
+            bulk,
+            st,
+            reason=(
+                f"photo heart did not open like sheet after "
+                f"{int(bulk.get('heart_tries') or 0)} positions"
+            ),
+            planner=planner,
+            sheet_open=False,
+            step="hinge_fixed_fc_heart_fail",
+        )
 
     # The deck has rendered at least once: a later blind tree means the
     # like sheet (or a render gap), not a deck that never loaded. The
@@ -770,6 +827,7 @@ def plan_hinge_fixed_first_contact(
             # free like with "Send Like anyway" and count it now.
             bulk["done"] = done + 1
             bulk["card_fail_streak"] = 0
+            _clear_foreign_recover(bulk)
             bulk.update(
                 {
                     "_bc": "",
@@ -797,6 +855,7 @@ def plan_hinge_fixed_first_contact(
             # The comment is verified in the box: this tap IS the send.
             bulk["done"] = done + 1
             bulk["card_fail_streak"] = 0
+            _clear_foreign_recover(bulk)
             bulk["typed"] = False
             bulk["awaiting_sheet"] = False
             bulk["just_sent"] = True
@@ -828,8 +887,7 @@ def plan_hinge_fixed_first_contact(
                 "action": "press_button",
                 "button": "back",
                 "reason": (
-                    f"Hinge paid sheet showing — Back, never tap Rose/"
-                    f"HingeX/Boost ({planner})"
+                    f"Hinge paid sheet showing — Back, never tap Rose/HingeX/Boost ({planner})"
                 ),
                 "planner": planner,
                 "llm_provider": None,
@@ -892,8 +950,7 @@ def plan_hinge_fixed_first_contact(
                 {
                     "action": "fail",
                     "reason": (
-                        f"Hinge comment did not send after a retry "
-                        f"— stop, nothing paid ({planner})"
+                        f"Hinge comment did not send after a retry — stop, nothing paid ({planner})"
                     ),
                     "planner": planner,
                     "llm_provider": None,
@@ -912,8 +969,7 @@ def plan_hinge_fixed_first_contact(
                     "seconds": 1.0,
                     "delay_s": 1.0,
                     "reason": (
-                        f"Send Like tapped — waiting for the sheet to close "
-                        f"({planner})"
+                        f"Send Like tapped — waiting for the sheet to close ({planner})"
                     ),
                     "planner": planner,
                     "llm_provider": None,
@@ -929,8 +985,7 @@ def plan_hinge_fixed_first_contact(
                     {
                         "action": "fail",
                         "reason": (
-                            f"Hinge like sheet did not close after Send Like "
-                            f"— stop ({planner})"
+                            f"Hinge like sheet did not close after Send Like — stop ({planner})"
                         ),
                         "planner": planner,
                         "llm_provider": None,
@@ -953,6 +1008,7 @@ def plan_hinge_fixed_first_contact(
             )
             bulk["done"] = done + 1
             bulk["card_fail_streak"] = 0
+            _clear_foreign_recover(bulk)
             bulk["typed"] = False
             bulk["awaiting_sheet"] = False
             bulk["just_sent"] = True
@@ -1010,8 +1066,7 @@ def plan_hinge_fixed_first_contact(
                 "action": "type",
                 "text": text,
                 "reason": (
-                    f"Type like-sheet comment '{text}' (paste, one commit) "
-                    f"({planner})"
+                    f"Type like-sheet comment '{text}' (paste, one commit) ({planner})"
                 ),
                 "planner": planner,
                 "llm_provider": None,
@@ -1137,8 +1192,7 @@ def plan_hinge_fixed_first_contact(
                     "x": COMMENT_XY[0],
                     "y": fy,
                     "reason": (
-                        f"Focus Add a comment composer — like sheet open "
-                        f"but tree blind ({planner})"
+                        f"Focus Add a comment composer — like sheet open but tree blind ({planner})"
                     ),
                     "planner": planner,
                     "llm_provider": None,
@@ -1188,11 +1242,20 @@ def plan_hinge_fixed_first_contact(
             if "photo heart" in str(h).lower():
                 heart_after_open = True
                 break
+    # Warm-resume can leave a stale mid-ladder heart_tries from a previous
+    # open. Do NOT wipe an exhausted ladder (Discover X skip must still run)
+    # or progress preserved across a foreign-tree reopen recovery.
     if heart_tries > 0 and open_idx >= 0 and not heart_after_open:
-        bulk["heart_tries"] = 0
-        heart_tries = 0
-        bulk.pop("_discover_waited", None)
-        bulk.pop("_tab_retry", None)
+        preserve = bool(bulk.get("_preserve_heart_tries")) or heart_tries >= len(
+            PHOTO_HEART_LADDER
+        )
+        if preserve:
+            bulk.pop("_preserve_heart_tries", None)
+        else:
+            bulk["heart_tries"] = 0
+            heart_tries = 0
+            bulk.pop("_discover_waited", None)
+            bulk.pop("_tab_retry", None)
     if (
         not post_open_discover
         and not bulk.get("awaiting_sheet")
@@ -1221,8 +1284,7 @@ def plan_hinge_fixed_first_contact(
         act = hinge_open_discover_tab(planner=planner, tree=ui_tree)
         if n_tab > 1:
             act["reason"] = (
-                f"Open Hinge Discover tab again — need a post-open "
-                f"leftmost-H tap ({planner})"
+                f"Open Hinge Discover tab again — need a post-open leftmost-H tap ({planner})"
             )
         return act
 
@@ -1291,8 +1353,7 @@ def plan_hinge_fixed_first_contact(
                 "seconds": 1.5,
                 "delay_s": 1.5,
                 "reason": (
-                    f"Hinge Discover tab tapped — wait for the deck to load "
-                    f"({planner})"
+                    f"Hinge Discover tab tapped — wait for the deck to load ({planner})"
                 ),
                 "planner": planner,
                 "llm_provider": None,
@@ -1310,7 +1371,7 @@ def plan_hinge_fixed_first_contact(
         return _skip_current_card(
             bulk,
             st,
-            reason=(f"photo heart did not open like sheet after " f"{tries} positions"),
+            reason=(f"photo heart did not open like sheet after {tries} positions"),
             planner=planner,
             sheet_open=False,
             step="hinge_fixed_fc_heart_fail",
@@ -1623,6 +1684,7 @@ def _blind_compose_step(
                 "_bc_type_tries": 0,
             }
         )
+        _clear_foreign_recover(bulk)
         _clear_stuck_text(bulk)
         bulk.pop("_sheet_waited", None)
         bulk.pop("_discover_waited", None)
