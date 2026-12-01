@@ -232,7 +232,9 @@ def detect_foreign_overlay(
     pkgs_all = packages_in_tree(ui_tree)
     target_listed = any(_pkg_matches_target(p, target) for p in pkgs_all)
     if target_listed and (
-        not active or _is_companion_package(active) or _pkg_matches_target(active, target)
+        not active
+        or _is_companion_package(active)
+        or _pkg_matches_target(active, target)
     ):
         others = [
             p
@@ -240,10 +242,16 @@ def detect_foreign_overlay(
             if not _pkg_matches_target(p, target) and not _is_companion_package(p)
         ]
         if not others and (
-            not active or _is_companion_package(active) or _pkg_matches_target(active, target)
+            not active
+            or _is_companion_package(active)
+            or _pkg_matches_target(active, target)
         ):
             rep = (reported_package or "").strip()
-            if not rep or _is_companion_package(rep) or _pkg_matches_target(rep, target):
+            if (
+                not rep
+                or _is_companion_package(rep)
+                or _pkg_matches_target(rep, target)
+            ):
                 return None
     # Own helper alone or as active while target is listed: never Back —
     # open_app / the planner owns recovery; Back destroys open sheets.
@@ -358,9 +366,7 @@ def plan_dismiss_foreign_overlay(
         }
     # Prefer Back (global) over tap-outside — tap-outside can hit status-bar
     # chrome and trip the tap firewall.
-    reason = (
-        f"Dismiss foreign overlay {overlay} → Back (target={target_package or '-'}) ({planner})"
-    )
+    reason = f"Dismiss foreign overlay {overlay} → Back (target={target_package or '-'}) ({planner})"
     logger.info("overlay_dismiss back pkg=%s", overlay)
     return {
         "action": "press_button",
@@ -430,7 +436,9 @@ def dismiss_foreign_overlays_before_plan(
                 pkgs = packages_in_tree(tree)
                 if not any(is_foreign_overlay_package(p, target) for p in pkgs):
                     break
-        act = plan_dismiss_foreign_overlay(tree, overlay, target, planner="overlay_dismiss")
+        act = plan_dismiss_foreign_overlay(
+            tree, overlay, target, planner="overlay_dismiss"
+        )
         logger.info(
             "auto-dismiss foreign overlay attempt=%s/%s pkg=%s action=%s",
             attempt + 1,

@@ -373,7 +373,11 @@ def _on_likes_you(tree: str) -> bool:
     blob = _low(tree)
     if "likes you" in blob:
         return True
-    if "upgrade to hingex" in blob and "boost" in blob and not hinge_on_like_sheet(tree):
+    if (
+        "upgrade to hingex" in blob
+        and "boost" in blob
+        and not hinge_on_like_sheet(tree)
+    ):
         return True
     return False
 
@@ -486,7 +490,9 @@ def _discover_tab_executed(history: List[str]) -> bool:
         if 'tapped "discover"' in hl or "tapped 'discover'" in hl:
             return True
         # Planner/test form: tap(110,2195) — Open Hinge Discover tab …
-        if hl.startswith("tap(") and ("discover tab" in hl or "open hinge discover" in hl):
+        if hl.startswith("tap(") and (
+            "discover tab" in hl or "open hinge discover" in hl
+        ):
             return True
         if "hinge_open_discover" in hl and (hl.startswith("tap(") or "tapped" in hl):
             return True
@@ -511,7 +517,9 @@ def _rose_popup_anyway(tree: str, planner: str) -> Optional[Dict[str, Any]]:
             "action": "tap",
             "x": int(xy[0]),
             "y": int(xy[1]),
-            "reason": (f"Hinge Rose popup — Send Like anyway (never Send a Rose) ({planner})"),
+            "reason": (
+                f"Hinge Rose popup — Send Like anyway (never Send a Rose) ({planner})"
+            ),
             "planner": planner,
             "llm_provider": None,
         },
@@ -545,7 +553,9 @@ def _send_like_action(tree: str, planner: str, reason_suffix: str) -> Dict[str, 
             "action": "tap",
             "x": SEND_LIKE_XY[0],
             "y": SEND_LIKE_XY[1],
-            "reason": (f"Hinge Send Like {reason_suffix} (map xy) — never Rose ({planner})"),
+            "reason": (
+                f"Hinge Send Like {reason_suffix} (map xy) — never Rose ({planner})"
+            ),
             "planner": planner,
             "llm_provider": None,
         },
@@ -553,7 +563,9 @@ def _send_like_action(tree: str, planner: str, reason_suffix: str) -> Dict[str, 
     )
 
 
-def _leave_likes_you(bulk: Dict[str, Any], planner: str, *, tree: str = "") -> Dict[str, Any]:
+def _leave_likes_you(
+    bulk: Dict[str, Any], planner: str, *, tree: str = ""
+) -> Dict[str, Any]:
     """Tap the Discover tab to leave Likes You — bounded. If the tab tap
     never lands, fail honestly instead of tapping it every cycle until the
     executor's same-decision guard stops the run."""
@@ -573,7 +585,9 @@ def _leave_likes_you(bulk: Dict[str, Any], planner: str, *, tree: str = "") -> D
             "hinge_fixed_fc_likes_you_fail",
         )
     act = hinge_open_discover_tab(planner=planner, tree=tree)
-    act["reason"] = f"Leave Hinge Likes You (Boost/HingeX showing) → Discover ({planner})"
+    act["reason"] = (
+        f"Leave Hinge Likes You (Boost/HingeX showing) → Discover ({planner})"
+    )
     return act
 
 
@@ -916,7 +930,9 @@ def plan_hinge_fixed_first_contact(
         # Already sent once for this profile but the line is still in the
         # box: the Send Like tap missed. One more Send Like tap, never a
         # retype, never a recount — then fail honestly.
-        if (bulk.get("just_sent") or bulk.get("closing")) and (box.lower() == text.lower()):
+        if (bulk.get("just_sent") or bulk.get("closing")) and (
+            box.lower() == text.lower()
+        ):
             if int(bulk.get("send_retry") or 0) < 1:
                 bulk["send_retry"] = 1
                 bulk["just_sent"] = True
@@ -952,7 +968,9 @@ def plan_hinge_fixed_first_contact(
                     "action": "wait",
                     "seconds": 1.0,
                     "delay_s": 1.0,
-                    "reason": (f"Send Like tapped — waiting for the sheet to close ({planner})"),
+                    "reason": (
+                        f"Send Like tapped — waiting for the sheet to close ({planner})"
+                    ),
                     "planner": planner,
                     "llm_provider": None,
                 },
@@ -985,7 +1003,9 @@ def plan_hinge_fixed_first_contact(
                 "hinge_fixed_fc_close_back",
             )
         if box.lower() == text.lower():
-            send = _send_like_action(ui_tree, planner, f"first-contact {done + 1}/{target}")
+            send = _send_like_action(
+                ui_tree, planner, f"first-contact {done + 1}/{target}"
+            )
             bulk["done"] = done + 1
             bulk["card_fail_streak"] = 0
             _clear_foreign_recover(bulk)
@@ -1045,7 +1065,9 @@ def plan_hinge_fixed_first_contact(
             {
                 "action": "type",
                 "text": text,
-                "reason": (f"Type like-sheet comment '{text}' (paste, one commit) ({planner})"),
+                "reason": (
+                    f"Type like-sheet comment '{text}' (paste, one commit) ({planner})"
+                ),
                 "planner": planner,
                 "llm_provider": None,
                 "clear": True,
@@ -1086,7 +1108,11 @@ def plan_hinge_fixed_first_contact(
     # risk). A Discover tab tap that really ran counts as the deck seen.
     if _discover_tab_executed(history):
         bulk["_deck_seen"] = True
-    if bulk.get("awaiting_sheet") and bulk.get("_deck_seen") and not _deck_readable(ui_tree):
+    if (
+        bulk.get("awaiting_sheet")
+        and bulk.get("_deck_seen")
+        and not _deck_readable(ui_tree)
+    ):
         # r53n (27 Nov 2026, Tronella): an empty tree is not proof the
         # like sheet is open. The heart tap at 1356 missed (Signals
         # banner sat the heart at ~1528); the tree stayed empty with no
@@ -1220,7 +1246,9 @@ def plan_hinge_fixed_first_contact(
     # open. Do NOT wipe an exhausted ladder (Discover X skip must still run)
     # or progress preserved across a foreign-tree reopen recovery.
     if heart_tries > 0 and open_idx >= 0 and not heart_after_open:
-        preserve = bool(bulk.get("_preserve_heart_tries")) or heart_tries >= len(PHOTO_HEART_LADDER)
+        preserve = bool(bulk.get("_preserve_heart_tries")) or heart_tries >= len(
+            PHOTO_HEART_LADDER
+        )
         if preserve:
             bulk.pop("_preserve_heart_tries", None)
         else:
@@ -1324,7 +1352,9 @@ def plan_hinge_fixed_first_contact(
                 "action": "wait",
                 "seconds": 1.5,
                 "delay_s": 1.5,
-                "reason": (f"Hinge Discover tab tapped — wait for the deck to load ({planner})"),
+                "reason": (
+                    f"Hinge Discover tab tapped — wait for the deck to load ({planner})"
+                ),
                 "planner": planner,
                 "llm_provider": None,
             },
@@ -1396,7 +1426,9 @@ def _vision_answer(bulk: Dict[str, Any], tag: str) -> Optional[bool]:
     An empty raw string is a failed call, not a NO — never treat that
     as evidence the sheet is (or is not) open.
     """
-    vlast = bulk.get("_vision_last") if isinstance(bulk.get("_vision_last"), dict) else {}
+    vlast = (
+        bulk.get("_vision_last") if isinstance(bulk.get("_vision_last"), dict) else {}
+    )
     if vlast.get("tag") != tag:
         return None
     if not str(vlast.get("raw") or "").strip():
@@ -1459,7 +1491,9 @@ def _blind_compose_step(
     except Exception:
         hinge_edit = False
     kb = _keyboard_up(ui_tree)
-    vlast = bulk.get("_vision_last") if isinstance(bulk.get("_vision_last"), dict) else {}
+    vlast = (
+        bulk.get("_vision_last") if isinstance(bulk.get("_vision_last"), dict) else {}
+    )
 
     def _fail(why: str, step: str) -> Dict[str, Any]:
         bulk["_bc"] = "failed"
@@ -1505,7 +1539,9 @@ def _blind_compose_step(
         return _blind_compose_type_keys(text, planner, base=base)
 
     if phase == "typed":
-        landed = any(str(h).lower().startswith(f'typed "{text.lower()}"') for h in history[-4:])
+        landed = any(
+            str(h).lower().startswith(f'typed "{text.lower()}"') for h in history[-4:]
+        )
         if not landed:
             # 30 Nov 2026 (task_b6c2c484973ebdbb): a mid-type TimeoutError
             # left _bc=typed with no Typed history row; the old path aborted

@@ -233,9 +233,9 @@ def _paywall_close_xy(tree: str) -> Optional[Tuple[int, int]]:
             continue
         lab = f"{n.get('text') or ''} {n.get('desc') or ''} {n.get('label') or ''}".lower()
         nid = str(n.get("id") or "").lower()
-        if any(t in lab or t in nid for t in ("close", "dismiss", "cancel", "×", "✕", "x")) or (
-            n.get("clickable") and not lab.strip() and "info" not in lab
-        ):
+        if any(
+            t in lab or t in nid for t in ("close", "dismiss", "cancel", "×", "✕", "x")
+        ) or (n.get("clickable") and not lab.strip() and "info" not in lab):
             if any(
                 t in lab
                 for t in (
@@ -400,7 +400,9 @@ def _on_likes_sent(tree: str, bulk: Optional[Dict[str, Any]] = None) -> bool:
 
 
 def _on_activity(tree: str) -> bool:
-    return "activity" in _blob(tree) and ("likes sent" in _blob(tree) or "visitors" in _blob(tree))
+    return "activity" in _blob(tree) and (
+        "likes sent" in _blob(tree) or "visitors" in _blob(tree)
+    )
 
 
 def _message_sent_sheet(tree: str) -> bool:
@@ -601,7 +603,9 @@ def plan_hily_fixed_first_contact(
             {
                 "action": "press_button",
                 "button": "back",
-                "reason": (f"Close Hily Crush/profile sheet — never deck Crush ({planner})"),
+                "reason": (
+                    f"Close Hily Crush/profile sheet — never deck Crush ({planner})"
+                ),
                 "planner": planner,
                 "llm_provider": None,
             },
@@ -620,7 +624,9 @@ def plan_hily_fixed_first_contact(
             )
             st["bulk_message_new"] = bulk
             return act
-        return _message_limit_done(bulk, st, done=done, cap=cap, planner=planner, dry_run=dry_run)
+        return _message_limit_done(
+            bulk, st, done=done, cap=cap, planner=planner, dry_run=dry_run
+        )
     if _is_paywall(ui_tree) and not hily_on_mbm(ui_tree):
         return _fp(
             {
@@ -651,7 +657,9 @@ def plan_hily_fixed_first_contact(
             "hily_fixed_fc_no_saved_templates",
         )
 
-    if _message_sent_sheet(ui_tree) or (hily_on_mbm(ui_tree) and "message sent" in _blob(ui_tree)):
+    if _message_sent_sheet(ui_tree) or (
+        hily_on_mbm(ui_tree) and "message sent" in _blob(ui_tree)
+    ):
         close = (
             _tree_id_center(
                 ui_tree,
@@ -723,11 +731,18 @@ def plan_hily_fixed_first_contact(
             compose = _tree_id_center(
                 ui_tree, "textInput", "id/textInput", "com.hily.app:id/textInput"
             )
-            if compose and "focus" not in hist and "type " not in hist and "typed" not in hist:
+            if (
+                compose
+                and "focus" not in hist
+                and "type " not in hist
+                and "typed" not in hist
+            ):
                 # Already focused in live tests — type directly when focused.
                 focused = False
                 for n in _parse_compact_nodes(ui_tree):
-                    if "textinput" in str(n.get("id") or "").lower() and n.get("focused"):
+                    if "textinput" in str(n.get("id") or "").lower() and n.get(
+                        "focused"
+                    ):
                         focused = True
                         break
                 if not focused:
@@ -761,7 +776,9 @@ def plan_hily_fixed_first_contact(
                 {
                     "action": "press_button",
                     "button": "back",
-                    "reason": (f"Refuse Hily deck Crush coords — never send there ({planner})"),
+                    "reason": (
+                        f"Refuse Hily deck Crush coords — never send there ({planner})"
+                    ),
                     "planner": planner,
                     "llm_provider": None,
                 },
@@ -813,7 +830,9 @@ def plan_hily_fixed_first_contact(
                 "action": "tap",
                 "x": int(send[0]),
                 "y": int(send[1]),
-                "reason": (f"Hily Send first-contact {done + 1}/{cap} — never Crush ({planner})"),
+                "reason": (
+                    f"Hily Send first-contact {done + 1}/{cap} — never Crush ({planner})"
+                ),
                 "planner": planner,
                 "llm_provider": None,
             },
@@ -853,7 +872,9 @@ def plan_hily_fixed_first_contact(
                 "action": "tap",
                 "x": int(req[0]),
                 "y": int(req[1]),
-                "reason": (f"Open Hily Likes-sent chat_request for first-contact ({planner})"),
+                "reason": (
+                    f"Open Hily Likes-sent chat_request for first-contact ({planner})"
+                ),
                 "planner": planner,
                 "llm_provider": None,
             },
