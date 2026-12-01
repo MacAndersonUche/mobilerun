@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("mobilerun.overlay_dismiss")
 
@@ -27,8 +27,10 @@ _FOREIGN_OVERLAY_MARKERS: Tuple[str, ...] = (
     "cocktailbarservice",
     "edgepanels",
     "com.samsung.android.app.cocktailbar",
-    "mobilerun.selfhosted",
-    "ai.mobilerun.selfhosted",
+    # NOTE: ai.mobilerun.selfhosted is our own helper/IME companion — never
+    # listed here. Back-dismissing it while a dating like/comment sheet is
+    # open closes the sheet and can kick the app to the home screen
+    # (2026-12-01 Hinge Best Apps: 18 overlay Backs burned the 600s wall).
     "com.samsung.android.bixby",
     "bixby",
     "com.samsung.android.smartcapture",
@@ -134,10 +136,28 @@ _IME_MARKERS: Tuple[str, ...] = (
     "inputmethod",
 )
 
+# Our PhonePilot / self-hosted helper window — sits beside the dating app
+# during typing. Treating it as a foreign overlay and hitting Back destroys
+# the open like sheet (and can exit the dating app entirely).
+_OWN_HELPER_MARKERS: Tuple[str, ...] = (
+    "ai.mobilerun.selfhosted",
+    "mobilerun.selfhosted",
+)
+
 
 def _is_ime_package(pkg: str) -> bool:
     p = (pkg or "").lower()
     return bool(p) and any(m in p for m in _IME_MARKERS)
+
+
+def _is_own_helper_package(pkg: str) -> bool:
+    p = (pkg or "").lower().strip()
+    return bool(p) and any(m in p for m in _OWN_HELPER_MARKERS)
+
+
+def _is_companion_package(pkg: str) -> bool:
+    """IME or our own helper — ignore when the target app is also present."""
+    return _is_ime_package(pkg) or _is_own_helper_package(pkg)
 
 
 def packages_in_tree(ui_tree: str) -> List[str]:
@@ -208,38 +228,48 @@ def detect_foreign_overlay(
     # Hinge's like sheet pressed Back twice — keyboard, then the sheet and
     # Hinge itself — so the comment was never sent. Only an IME that is in
     # front with no target window at all is treated as foreign.
+    # 2026-12-01: same rule for ai.mobilerun.selfhosted (our helper/IME).
     pkgs_all = packages_in_tree(ui_tree)
     target_listed = any(_pkg_matches_target(p, target) for p in pkgs_all)
     if target_listed and (
-        not active or _is_ime_package(active) or _pkg_matches_target(active, target)
+        not active or _is_companion_package(active) or _pkg_matches_target(active, target)
     ):
         others = [
             p
             for p in pkgs_all
-            if not _pkg_matches_target(p, target) and not _is_ime_package(p)
+            if not _pkg_matches_target(p, target) and not _is_companion_package(p)
         ]
         if not others and (
-            not active or _is_ime_package(active) or _pkg_matches_target(active, target)
+            not active or _is_companion_package(active) or _pkg_matches_target(active, target)
         ):
             rep = (reported_package or "").strip()
-            if not rep or _is_ime_package(rep) or _pkg_matches_target(rep, target):
+            if not rep or _is_companion_package(rep) or _pkg_matches_target(rep, target):
                 return None
+    # Own helper alone or as active while target is listed: never Back —
+    # open_app / the planner owns recovery; Back destroys open sheets.
+    if active and _is_own_helper_package(active):
+        if target_listed:
+            return None
+        # Helper-only FG (no dating app window) — not a dismissable overlay.
+        return None
     if active and is_foreign_overlay_package(active, target):
         return active
     if active and not _pkg_matches_target(active, target):
         # Wrong app in front (not necessarily in the marker list)
-        if not _pkg_matches_target(active, target):
+        if not _is_companion_package(active):
             return active
     # Multi-window: foreign overlay present while target also listed
     pkgs = packages_in_tree(ui_tree)
     foreign = [
         p
         for p in pkgs
-        if is_foreign_overlay_package(p, target) and not _pkg_matches_target(p, target)
+        if is_foreign_overlay_package(p, target)
+        and not _pkg_matches_target(p, target)
+        and not _is_own_helper_package(p)
     ]
     target_present = any(_pkg_matches_target(p, target) for p in pkgs)
     if foreign and (target_present or not pkgs):
-        # Prefer spay / systemui over selfhosted when both present
+        # Prefer spay / systemui when several foreign windows are listed
         for prefer in ("spay", "systemui", "cocktail", "edge", "permission"):
             for p in foreign:
                 if prefer in p.lower():
@@ -247,9 +277,16 @@ def detect_foreign_overlay(
         return foreign[0]
     # Reported FG alone
     rep = (reported_package or "").strip()
+    if rep and _is_own_helper_package(rep):
+        return None
     if rep and is_foreign_overlay_package(rep, target):
         return rep
-    if rep and not _pkg_matches_target(rep, target) and not target_present:
+    if (
+        rep
+        and not _pkg_matches_target(rep, target)
+        and not target_present
+        and not _is_companion_package(rep)
+    ):
         return rep
     return None
 
@@ -322,8 +359,7 @@ def plan_dismiss_foreign_overlay(
     # Prefer Back (global) over tap-outside — tap-outside can hit status-bar
     # chrome and trip the tap firewall.
     reason = (
-        f"Dismiss foreign overlay {overlay} → Back "
-        f"(target={target_package or '-'}) ({planner})"
+        f"Dismiss foreign overlay {overlay} → Back (target={target_package or '-'}) ({planner})"
     )
     logger.info("overlay_dismiss back pkg=%s", overlay)
     return {
@@ -394,9 +430,7 @@ def dismiss_foreign_overlays_before_plan(
                 pkgs = packages_in_tree(tree)
                 if not any(is_foreign_overlay_package(p, target) for p in pkgs):
                     break
-        act = plan_dismiss_foreign_overlay(
-            tree, overlay, target, planner="overlay_dismiss"
-        )
+        act = plan_dismiss_foreign_overlay(tree, overlay, target, planner="overlay_dismiss")
         logger.info(
             "auto-dismiss foreign overlay attempt=%s/%s pkg=%s action=%s",
             attempt + 1,
