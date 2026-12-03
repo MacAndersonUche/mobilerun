@@ -121,7 +121,7 @@ assert.equal(
     },
     { target: 5 }
   ),
-  'Hily 0/5 messages, 12 likes, message limit reached'
+  'Hily 0/5 messages, 12/25 likes, message limit reached'
 );
 assert.equal(
   formatAppStatusLine(
@@ -149,6 +149,34 @@ assert.equal(
     { target: 4 }
   ),
   'Boo 0/4 likes, daily limit reached'
+);
+// Live bug: ``0/20 likes`` must never display as ``20 likes`` (cap/denominator).
+assert.equal(
+  formatAppStatusLine(
+    {
+      label: 'Boo',
+      status: 'completed',
+      reason:
+        'Boo message_likes: 0/20 likes, sent 0/1, daily limit reached',
+      progress: { swipes: 0, messages_sent: 0 },
+      stopped_reason: 'daily_limit',
+    },
+    { target: 1, likesTarget: 20 }
+  ),
+  'Boo 0/1 messages, 0/20 likes, daily limit reached'
+);
+assert.equal(
+  formatAppStatusLine(
+    {
+      label: 'Boo',
+      status: 'completed',
+      reason: '0/1 messages, 0 likes, daily limit reached',
+      progress: { swipes: 0, messages_sent: 0 },
+      stopped_reason: 'daily_limit',
+    },
+    { target: 1, likesTarget: 20 }
+  ),
+  'Boo 0/1 messages, 0 likes, daily limit reached'
 );
 
 const completedView = formatWorkflowStatus(
@@ -246,6 +274,7 @@ assert.deepEqual(bestAppsView.lines, [
   'Boo 0/4 likes, daily limit reached',
   'Bumble 9 likes, out of likes',
 ]);
+// Note: when reason only has ``12 likes`` (no N/M), bare count is kept.
 assert.ok(!/—|–/.test(bestAppsView.lines.join(' ')));
 
 assert.equal(

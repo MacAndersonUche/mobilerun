@@ -1,0 +1,23 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<!-- Boo in-deck Upgrade Now promo card (Mac 3 Dec 2026): sits in the discovery
+     swipe stack instead of a person. Tap Pass/X only — never Upgrade Now, and
+     do not treat as daily limit / Infinity paywall. -->
+<hierarchy windows="1" nodes="18" empty="false" mode="compact" packages="enterprises.dating.boo">
+  <w id="active" t="active" p="enterprises.dating.boo" f="1">
+    <n d="Boo" cls="View" xy="540,148" b="482,103,598,194"/>
+    <n d="Filter" cls="ImageView" c="1" xy="985,148" b="954,117,1017,180"/>
+    <n d="Upgrade Now · Get more likes today" cls="ScrollView" s="1" xy="540,1200" b="0,0,1080,2400"/>
+    <n cls="ImageView" c="1" xy="540,1042" b="0,0,1080,2085"/>
+    <n d="Upgrade Now" cls="Button" c="1" xy="540,1600" b="200,1520,880,1680"/>
+    <n d="See who likes you and stand out today" cls="View" xy="540,1750" b="120,1700,960,1800"/>
+    <n d="Pass" cls="Button" c="1" xy="328,2025" b="252,1949,404,2101"/>
+    <n d="Like" cls="Button" c="1" xy="752,2025" b="676,1949,828,2101"/>
+    <n d="Boost" cls="ImageView" c="1" xy="116,2025" b="53,1962,179,2088"/>
+    <n d="Super Love" cls="Button" c="1" xy="540,2025" b="477,1962,603,2088"/>
+    <n d="DM" cls="ImageView" c="1" xy="964,2025" b="901,1962,1028,2088"/>
+    <n d="Match Match" cls="Button" c="1" xy="135,2200" b="0,2127,270,2274"/>
+    <n d="Spotlight Spotlight" cls="Button" c="1" xy="405,2200" b="270,2127,540,2274"/>
+    <n d="Universes Universes" cls="Button" c="1" xy="675,2200" b="540,2127,810,2274"/>
+    <n d="Messages Messages" cls="Button" c="1" xy="945,2200" b="810,2127,1080,2274"/>
+  </w>
+</hierarchy>

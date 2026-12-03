@@ -82,6 +82,12 @@ def is_paid_popup(tree: str) -> bool:
     labels = [_label(n) for n in nodes]
     blob = " ".join(labels)
     blob_l = blob.lower()
+    # In-deck Boo "Upgrade Now" promo card (Pass/Like action row): boo_fixed_run
+    # taps Pass/X and continues. Not a full-screen paid popup / daily limit.
+    if "upgrade now" in blob_l and any(
+        lab.strip().lower() in ("pass", "like", "x", "✕", "×") for lab in labels
+    ):
+        return False
     # Hily message-limit full-screen pack sheet (28 Nov 2026 owner photo;
     # 23:22 Continue variant may omit X — Unlock features + Major Crush + Continue)
     if "unlock features" in blob_l or (
@@ -106,14 +112,50 @@ def is_paid_popup(tree: str) -> bool:
     return cta and len(clickable) <= 6
 
 
-def is_boo_infinity_paywall(tree: str) -> bool:
-    """Full-screen Boo Infinity / Unlimited Loves daily-limit sheet."""
+def is_boo_infinity_sheet(tree: str) -> bool:
+    """Any Boo Infinity overlay (launch promo or daily-limit paywall)."""
     blob = " ".join(_label(n) for n in _parse_compact_nodes(tree or "")).lower()
     return (
         "boo infinity" in blob
+        or "boo infinity page" in blob
+        or ("infinity" in blob and "boo" in blob)
         or "unlimited loves" in blob
         or "find your best match faster" in blob
     )
+
+
+def is_boo_infinity_paywall(tree: str) -> bool:
+    """Full-screen Boo Infinity / Unlimited Loves daily-limit sheet.
+
+    Launch marketing upsells that only brand Boo Infinity and show weekly
+    connection promo copy (no Unlimited Loves / best-match / priced plans /
+    out-of-likes wording) are NOT daily-limit paywalls.
+    """
+    blob = " ".join(_label(n) for n in _parse_compact_nodes(tree or "")).lower()
+    if not is_boo_infinity_sheet(tree):
+        return False
+    if (
+        "unlimited loves" in blob
+        or "find your best match faster" in blob
+        or "out of likes" in blob
+        or "out of loves" in blob
+        or "no likes left" in blob
+        or "0 left" in blob
+    ):
+        return True
+    # Priced Infinity plan sheet (CONTINUE / £$€) is the limit paywall.
+    if "infinity" in blob and (
+        _PRICE_RE.search(blob) or re.search(r"\bcontinue\b", blob, re.I)
+    ):
+        return True
+    return False
+
+
+def _boo_awaiting_like(state: Optional[Dict[str, Any]]) -> bool:
+    if not isinstance(state, dict):
+        return False
+    br = state.get("boo_run")
+    return isinstance(br, dict) and bool(br.get("awaiting"))
 
 
 def paid_close_target(tree: str) -> Optional[Tuple[int, int, str]]:
@@ -157,9 +199,12 @@ def paid_popup_action(
                         )
                         + 1
                     )
-    # Boo Infinity is the daily free limit: mark the fixed Boo run so after
-    # the X close it ends as done (not failed, no retries / likes continue).
-    if is_boo_infinity_paywall(tree):
+    # Real Boo Infinity daily-limit sheet (or Infinity after a Like tap):
+    # mark the fixed Boo run so after the X close likes stop. Launch marketing
+    # Infinity upsells are still closed here but must NOT set _daily_limit.
+    if is_boo_infinity_paywall(tree) or (
+        is_boo_infinity_sheet(tree) and _boo_awaiting_like(st)
+    ):
         br = st.setdefault("boo_run", {})
         if isinstance(br, dict):
             br["_daily_limit"] = True

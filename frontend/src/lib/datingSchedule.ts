@@ -82,15 +82,25 @@ export function normalizeRunAt(v: string): string {
 export function scheduleBody(s: DatingSchedule) {
   const items = s.items
     .filter((i) => RUNNABLE_APPS.includes(i.app) && !isComingSoonApp(i.app))
-    .map((i) => ({
-      app: i.app,
-      runs: clampRuns(i.runs),
-      count: clampRunCount(i.app, i.count),
-      ...(hasRunMode(i.app) ? { mode: runModeFor(i.app, { [i.app]: i.mode || '' }) } : {}),
-      ...(hasLikeCap(i.app, runModeFor(i.app, { [i.app]: i.mode || '' }))
-        ? { likes: Math.max(1, Math.min(LIKES_MAX, Math.floor(Number(i.likes) || DEFAULT_LIKES))) }
-        : {}),
-    }));
+    .map((i) => {
+      const mode = hasRunMode(i.app)
+        ? runModeFor(i.app, { [i.app]: i.mode || '' })
+        : undefined;
+      return {
+        app: i.app,
+        runs: clampRuns(i.runs),
+        count: clampRunCount(i.app, i.count, mode),
+        ...(mode ? { mode } : {}),
+        ...(hasLikeCap(i.app, mode)
+          ? {
+              likes: Math.max(
+                1,
+                Math.min(LIKES_MAX, Math.floor(Number(i.likes) || DEFAULT_LIKES))
+              ),
+            }
+          : {}),
+      };
+    });
   const runMode: WorkflowRunMode =
     s.run_mode === 'once'
       ? 'once'

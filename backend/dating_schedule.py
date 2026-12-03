@@ -207,15 +207,23 @@ def normalize(
             raise ScheduleError(f"app not runnable: {it.get('app')}")
         try:
             runs = int(it.get("runs") or 1)
-            count = int(it.get("count") or 5)
+            # Keep explicit 0 (Boo messages=0); ``or 5`` would turn 0 into 5.
+            if "count" in it and it.get("count") is not None and str(it.get("count")).strip() != "":
+                count = int(it.get("count"))
+            else:
+                count = 5
         except (TypeError, ValueError):
             raise ScheduleError("runs and count must be numbers")
         runs = max(1, min(MAX_RUNS_PER_APP, runs))
-        count = max(1, min(MAX_COUNT, count))
+        mode = str(it.get("mode") or "").strip().lower()
+        if pkg == "enterprises.dating.boo":
+            # Boo: messages may be 0 when Max likes > 0 (total > 0).
+            count = max(0, min(MAX_COUNT, count))
+        else:
+            count = max(1, min(MAX_COUNT, count))
         if pkg == "com.facebook.katana":
             count = min(count, 50)
         item = {"app": pkg, "runs": runs, "count": count}
-        mode = str(it.get("mode") or "").strip().lower()
         if pkg == "com.taggedapp":
             item["mode"] = mode if mode in ("swipe", "message") else "swipe"
         if pkg == "com.hily.app":
@@ -238,6 +246,21 @@ def normalize(
                 except (TypeError, ValueError):
                     raise ScheduleError("max likes must be a number")
                 item["likes"] = max(1, min(MAX_LIKES, likes))
+            if pkg == "enterprises.dating.boo":
+                likes_n = int(item.get("likes") or 0)
+                if item["mode"] == "likes":
+                    if count < 1:
+                        raise ScheduleError(
+                            "Boo likes mode: set likes per run to 1 or more"
+                        )
+                elif count == 0 and likes_n < 1:
+                    raise ScheduleError(
+                        "Boo: set Max likes when messages per run is 0"
+                    )
+                elif count + likes_n <= 0:
+                    raise ScheduleError(
+                        "Boo: set messages or Max likes (total must be more than 0)"
+                    )
         items.append(item)
     if not items:
         raise ScheduleError("pick at least one app")
@@ -416,7 +439,10 @@ def build_queue(s: Dict[str, Any]) -> Tuple[List[str], Dict[str, int]]:
         pkg = it["app"]
         if is_coming_soon(pkg):
             continue
-        counts[pkg] = int(it.get("count") or 5)
+        if "count" in it and it.get("count") is not None and str(it.get("count")).strip() != "":
+            counts[pkg] = int(it.get("count"))
+        else:
+            counts[pkg] = 5
         for _ in range(int(it.get("runs") or 1)):
             queue.append(pkg)
             if pkg in LIKE_AFTER:
@@ -557,7 +583,7 @@ def detect_soft_limit(job: Dict[str, Any]) -> Optional[str]:
     blob = _job_text_blob(job).lower()
     if "message limit" in blob or "switched to likes" in blob:
         return "message limit reached"
-    if "daily limit" in blob or "boo infinity" in blob:
+    if "daily limit" in blob:
         return "daily limit reached"
     if (
         "out of likes" in blob
@@ -578,10 +604,15 @@ def detect_soft_limit(job: Dict[str, Any]) -> Optional[str]:
 
 
 def _parse_counts_from_text(text: str) -> Tuple[int, int]:
-    """Best-effort messages / likes from a free-text job result."""
+    """Best-effort messages / likes from a free-text job result.
+
+    Prefer ``N/M likes`` numerators (including ``0/20 likes``). Never treat a
+    successful 0 as missing and fall through to the denominator (``20 likes``).
+    """
     s = _clean_status_text(text)
     messages = 0
     likes = 0
+    likes_from_ratio = False
     m = re.search(r"\bsent\s+(\d+)\s*/\s*\d+\b", s, flags=re.I) or re.search(
         r"\b(\d+)\s*/\s*\d+\s+messages?\b", s, flags=re.I
     )
@@ -592,11 +623,14 @@ def _parse_counts_from_text(text: str) -> Tuple[int, int]:
     )
     if m:
         likes = int(m.group(1))
-    if not likes:
-        m = re.search(r"\b(\d+)\s+likes\b", s, flags=re.I)
+        likes_from_ratio = True
+    if not likes_from_ratio:
+        # Bare ``N likes`` — do not match the denominator of ``0/20 likes``.
+        m = re.search(r"(?<![/\d])\b(\d+)\s+likes\b", s, flags=re.I)
         if m:
             likes = int(m.group(1))
-    if not likes:
+            likes_from_ratio = True
+    if not likes_from_ratio:
         m = re.search(r"\b(?:swiped|finished)\s+(\d+)\s*/\s*\d+\b", s, flags=re.I)
         if m:
             likes = int(m.group(1))
@@ -662,8 +696,19 @@ def normalize_job_outcome(job: Dict[str, Any]) -> Dict[str, Any]:
             bits.append(f"{m.group(1)}/{m.group(2)} messages")
         elif prog.get("messages_sent"):
             bits.append(f"{prog['messages_sent']} messages")
-    if prog.get("swipes"):
+    # Prefer explicit N/M likes from text (including 0/20) over the absolute count.
+    like_m = re.search(
+        r"\b(\d+)\s*/\s*(\d+)\s+(?:finder\s+)?likes\b", cleaned, flags=re.I
+    )
+    if like_m:
+        bits.append(f"{like_m.group(1)}/{like_m.group(2)} likes")
+    elif prog.get("swipes"):
         bits.append(f"{prog['swipes']} likes")
+    elif soft in ("daily limit reached", "out of likes") and re.search(
+        r"\blikes\b", cleaned, flags=re.I
+    ):
+        # Soft end with 0 confirmed likes — still show the zero count.
+        bits.append(f"{int(prog.get('swipes') or 0)} likes")
     elif soft == "out of likes" and "likes" not in " ".join(bits).lower():
         # Count missing from stored state/result: still name the soft end.
         pass

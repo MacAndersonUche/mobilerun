@@ -24,6 +24,8 @@ import {
   likeCapHint,
   DEFAULT_LIKES,
   isComingSoonApp,
+  booMessagesLikesError,
+  BOO_PKG,
 } from '../lib/datingRun';
 import {
   DAY_LABELS,
@@ -262,20 +264,26 @@ export default function DatingSchedules(props: Props) {
         MAX_RUNS_PER_APP,
         `${name} runs`
       );
+      const mode = runModeFor(i.app, { [i.app]: i.mode || '' });
       const rc = parseRunCount(
         i.app,
         drafts[`${i.app}:count`] ?? String(i.count),
-        `${name} per run`
+        `${name} per run`,
+        mode
       );
       if (!rr.ok) errs.push(rr.error);
       if (!rc.ok) errs.push(rc.error);
       let likes = i.likes;
-      if (hasLikeCap(i.app, runModeFor(i.app, { [i.app]: i.mode || '' }))) {
+      if (hasLikeCap(i.app, mode)) {
         const rl = parseLikeCap(
           drafts[`${i.app}:likes`] ?? String(i.likes ?? DEFAULT_LIKES)
         );
         if (!rl.ok) errs.push(`${name} ${rl.error}`);
         else likes = rl.n;
+      }
+      if (i.app === BOO_PKG && mode === 'message_likes' && rc.ok) {
+        const cross = booMessagesLikesError(rc.n, likes ?? DEFAULT_LIKES);
+        if (cross) errs.push(cross);
       }
       return {
         ...i,

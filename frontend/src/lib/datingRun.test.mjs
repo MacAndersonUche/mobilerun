@@ -193,6 +193,43 @@ console.log('datingRun ok');
   assert.equal(hasLikeCap('com.hily.app', 'likes'), true);
 }
 
+// Boo: messages per run may be 0 when Max likes > 0
+{
+  const {
+    parseRunCount,
+    clampRunCount,
+    allowsZeroRunCount,
+    booMessagesLikesError,
+    datingStartBody,
+    BOO_PKG,
+  } = await import('./datingRun.ts');
+  assert.equal(allowsZeroRunCount(BOO_PKG, 'message_likes'), true);
+  assert.equal(allowsZeroRunCount(BOO_PKG, 'likes'), false);
+  assert.equal(allowsZeroRunCount('com.hily.app'), false);
+  const zero = parseRunCount(BOO_PKG, '0', undefined, 'message_likes');
+  assert.equal(zero.ok, true);
+  assert.equal(zero.ok && zero.n, 0);
+  assert.equal(parseRunCount(BOO_PKG, '0', undefined, 'likes').ok, false);
+  assert.equal(parseRunCount('com.bumble.app', '0').ok, false);
+  assert.equal(clampRunCount(BOO_PKG, 0, 'message_likes'), 0);
+  assert.equal(clampRunCount(BOO_PKG, 0, 'likes'), 1);
+  assert.equal(clampRunCount(BOO_PKG, 5, 'message_likes'), 5);
+  assert.equal(booMessagesLikesError(0, 20), null);
+  assert.ok(booMessagesLikesError(0, 0));
+  assert.equal(booMessagesLikesError(3, 20), null);
+  const body = datingStartBody({
+    deviceId: 'd',
+    contactScope: 'new',
+    counts: { [BOO_PKG]: 0 },
+    apps: [BOO_PKG],
+    modes: { [BOO_PKG]: 'message_likes' },
+    likeCaps: { [`${BOO_PKG}:message_likes`]: 20 },
+  });
+  assert.equal(body.counts[BOO_PKG], 0);
+  assert.equal(body.like_caps[`${BOO_PKG}:message_likes`], 20);
+  console.log('boo messages=0 with likes>0 tests ok');
+}
+
 // r51b: saved/API lists that omit new runnable apps get them appended
 {
   const { ensureRunnableConfigApps } = await import('./datingRun.ts');
