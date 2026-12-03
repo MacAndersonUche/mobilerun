@@ -140,7 +140,8 @@ function parseLikeCount(
   if (finder) return Number(finder[1]);
   const slash = reason.match(/\b(\d+)\s*\/\s*\d+\s+likes\b/i);
   if (slash) return Number(slash[1]);
-  const likes = reason.match(/\b(\d+)\s+likes\b/i);
+  // Bare ``N likes`` — never the denominator of ``0/20 likes``.
+  const likes = reason.match(/(?<![/\d])\b(\d+)\s+likes\b/i);
   if (likes) return Number(likes[1]);
   return null;
 }
@@ -208,7 +209,7 @@ export function formatAppStatusLine(
     if (msgRatio) bits.push(`${msgRatio} messages`);
     else if (msgs > 0 && opts?.target) bits.push(`${msgs}/${opts.target} messages`);
     else if (msgs > 0) bits.push(`${msgs} messages`);
-    if (likeRatio && !msgRatio) bits.push(`${likeRatio} likes`);
+    if (likeRatio) bits.push(`${likeRatio} likes`);
     else if (likes != null && likes > 0) bits.push(`${likes} likes`);
     if (reason) bits.push(reason);
     if (bits.length) return `${label} ${bits.join(', ')}`;
@@ -235,7 +236,8 @@ export function formatAppStatusLine(
       if (msgRatio) bits.push(`${msgRatio} messages`);
       else if (msgs > 0 && opts?.target) bits.push(`${msgs}/${opts.target} messages`);
       else if (msgs > 0) bits.push(`${msgs} messages`);
-      if (likeRatio && !msgRatio) bits.push(`${likeRatio} likes`);
+      // Prefer N/M likes (including 0/20) over a bare count / schedule cap.
+      if (likeRatio) bits.push(`${likeRatio} likes`);
       else if (likes != null && (likes > 0 || soft)) bits.push(`${likes} likes`);
       if (soft) bits.push(soft);
       if (bits.length) return `${label} ${bits.join(', ')}`;

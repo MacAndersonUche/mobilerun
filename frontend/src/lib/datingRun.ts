@@ -270,7 +270,7 @@ export function parseLikeCap(raw: unknown): CountParse {
 }
 export function likeCapHint(pkg: string, mode: string): string {
   if (pkg === TAIMI_PKG || pkg === BOO_PKG)
-    return `Max ${LIKES_MAX} · likes after the messages to new matches`;
+    return `Max ${LIKES_MAX} · likes after messages (or likes only when messages is 0)`;
   if (pkg !== HILY_PKG) return '';
   return mode === 'likes'
     ? `Max ${LIKES_MAX} · free hearts from Finder`
@@ -382,6 +382,8 @@ export function runCountHint(pkg: string): string {
   if (pkg === 'com.facebook.katana') return 'Max 50 (Facebook Dating limit)';
   if (pkg === 'com.hily.app')
     return `Max ${HILY_MESSAGES_MAX} · messages from Likes sent, then Finder hearts (max likes minus messages)`;
+  if (pkg === BOO_PKG)
+    return `Max ${RUN_COUNT_MAX} · 0 messages ok when Max likes is set`;
   return `Max ${RUN_COUNT_MAX}`;
 }
 
@@ -390,30 +392,77 @@ export type CountParse = { ok: true; n: number } | { ok: false; error: string };
 /**
  * r45: validate a typed count on submit. The box itself accepts anything
  * (it can be cleared while typing); only Start/Save checks it.
+ * ``min`` defaults to 1; Boo messages may use 0 when likes cover the run.
  */
-export function parseCountInput(raw: unknown, cap: number, label = 'Number'): CountParse {
+export function parseCountInput(
+  raw: unknown,
+  cap: number,
+  label = 'Number',
+  min = 1
+): CountParse {
   const t = String(raw ?? '').trim();
   if (t === '') return { ok: false, error: `${label}: enter a number` };
   if (!/^\d+$/.test(t)) return { ok: false, error: `${label}: whole numbers only` };
   const n = Number(t);
-  if (n < 1) return { ok: false, error: `${label}: must be 1 or more` };
+  if (n < min)
+    return {
+      ok: false,
+      error:
+        min <= 0 ? `${label}: must be 0 or more` : `${label}: must be 1 or more`,
+    };
   if (n > cap) return { ok: false, error: `${label}: max is ${cap}` };
   return { ok: true, n };
 }
 
-export function parseRunCount(pkg: string, raw: unknown, label?: string): CountParse {
-  return parseCountInput(raw, runCountCap(pkg), label || runCountLabel(pkg));
+/**
+ * Boo message_likes may set messages per run to 0 when Max likes > 0.
+ * Boo likes mode uses the same box for likes, so 0 is never allowed there.
+ */
+export function allowsZeroRunCount(pkg: string, mode?: string): boolean {
+  return pkg === BOO_PKG && mode === 'message_likes';
 }
 
-export function clampRunCount(pkg: string, n: unknown): number {
+export function parseRunCount(
+  pkg: string,
+  raw: unknown,
+  label?: string,
+  mode?: string
+): CountParse {
+  const min = allowsZeroRunCount(pkg, mode) ? 0 : 1;
+  return parseCountInput(raw, runCountCap(pkg), label || runCountLabel(pkg), min);
+}
+
+export function clampRunCount(pkg: string, n: unknown, mode?: string): number {
   const v = Math.floor(Number(n));
+  if (allowsZeroRunCount(pkg, mode) && v === 0) return 0;
   if (!Number.isFinite(v) || v < 1) return 1;
   return Math.min(runCountCap(pkg), v);
 }
 
+/**
+ * Cross-check Boo message_likes: messages may be 0 only when likes > 0.
+ * Returns an error string, or null when ok.
+ */
+export function booMessagesLikesError(
+  messages: number,
+  likes: number
+): string | null {
+  const m = Math.floor(Number(messages));
+  const l = Math.floor(Number(likes));
+  if (!Number.isFinite(m) || !Number.isFinite(l)) return 'Boo: enter messages and likes';
+  if (m < 0 || l < 0) return 'Boo: messages and likes must be 0 or more';
+  if (m + l <= 0) return 'Boo: set messages or Max likes (total must be more than 0)';
+  if (m === 0 && l < 1) return 'Boo: set Max likes when messages is 0';
+  return null;
+}
+
 /** The card's own number, else the default. */
-export function runCountFor(pkg: string, counts: Record<string, number>): number {
-  return clampRunCount(pkg, counts[pkg] ?? DEFAULT_RUN_COUNT);
+export function runCountFor(
+  pkg: string,
+  counts: Record<string, number>,
+  mode?: string
+): number {
+  return clampRunCount(pkg, counts[pkg] ?? DEFAULT_RUN_COUNT, mode);
 }
 
 export function datingStartBody(opts: {
@@ -431,8 +480,8 @@ export function datingStartBody(opts: {
   const modes: Record<string, RunMode> = {};
   const like_caps: Record<string, number> = {};
   apps.forEach((a) => {
-    counts[a] = runCountFor(a, opts.counts);
     if (hasRunMode(a)) modes[a] = runModeFor(a, opts.modes || {});
+    counts[a] = runCountFor(a, opts.counts, modes[a]);
     if (hasLikeCap(a)) {
       runModesOf(a).forEach((m) => {
         like_caps[likeCapKey(a, m.value)] = likeCapFor(a, m.value, opts.likeCaps || {});

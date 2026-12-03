@@ -24,6 +24,8 @@ import {
   likeCapHint,
   parseLikeCap,
   showsCount,
+  booMessagesLikesError,
+  BOO_PKG,
   sortDatingApps,
   RUNNABLE_APPS,
   ensureRunnableConfigApps,
@@ -446,7 +448,7 @@ export default function DatingPage() {
         const next = { ...runCounts };
         startApps.forEach((pkg) => {
           if (countDrafts[pkg] === undefined || !showsCount(pkg, runModes)) return;
-          const r = parseRunCount(pkg, countDrafts[pkg]);
+          const r = parseRunCount(pkg, countDrafts[pkg], undefined, runModeFor(pkg, runModes));
           if (r.ok) next[pkg] = r.n;
           else errs[pkg] = r.error;
         });
@@ -458,6 +460,16 @@ export default function DatingPage() {
           const r = parseLikeCap(raw);
           if (r.ok) nextCaps[key] = r.n;
           else likeErrs[key] = r.error;
+        });
+        // Boo message_likes: messages=0 is ok only when Max likes > 0.
+        startApps.forEach((pkg) => {
+          if (pkg !== BOO_PKG) return;
+          const mode = runModeFor(pkg, runModes);
+          if (mode !== 'message_likes') return;
+          const msgs = next[pkg] ?? runCountFor(pkg, runCounts);
+          const likes = nextCaps[likeCapKey(pkg, mode)] ?? likeCapFor(pkg, mode, likeCaps);
+          const cross = booMessagesLikesError(msgs, likes);
+          if (cross) errs[pkg] = cross;
         });
         setCountErrors(errs);
         setLikeErrors(likeErrs);
@@ -499,7 +511,7 @@ export default function DatingPage() {
   };
 
   const saveRunCount = async (pkg: string, raw: string) => {
-    const r = parseRunCount(pkg, raw);
+    const r = parseRunCount(pkg, raw, undefined, runModeFor(pkg, runModes));
     if (!r.ok) {
       // keep what was typed; Start will refuse until it is fixed
       setCountErrors((prev) => ({ ...prev, [pkg]: r.error }));

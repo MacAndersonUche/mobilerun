@@ -65,7 +65,28 @@ def test_parse():
         5,
         2,
     )
+    # messages=0 + likes>0 is a valid message_likes plan (likes-only via this mode)
+    assert parse("fixed boo message_likes messages 0 likes 20") == (
+        "message_likes",
+        0,
+        20,
+    )
     assert parse("random instruction") == ("", 0, 0)
+
+
+def test_message_likes_zero_messages_skips_to_likes():
+    """messages=0 likes>0: skip message phase, go straight to auto-like."""
+    acts, st = _run(
+        "fixed boo message_likes messages 0 likes 2",
+        [LIVE_DECK, LIVE_AFTER, LIVE_DECK],
+    )
+    steps = [a.get("fastpath_step", "") for a in acts if a]
+    assert "boo_message_arrow" not in steps
+    assert "boo_like_swipe" in steps
+    assert st["boo_run"].get("phase") == "likes"
+    assert int(st["boo_run"].get("likes") or 0) >= 1 or acts[0]["fastpath_step"] == (
+        "boo_like_swipe"
+    )
 
 
 def test_screen_helpers():
@@ -162,6 +183,27 @@ def test_dating_run_instruction_routing():
         == "fixed boo message_likes messages 4 likes 40"
     )
     assert (
+        dr.instruction_for(
+            "enterprises.dating.boo",
+            0,
+            counts={"enterprises.dating.boo": 0},
+            modes={"enterprises.dating.boo": "message_likes"},
+            like_caps={"enterprises.dating.boo:message_likes": 20},
+        )
+        == "fixed boo message_likes messages 0 likes 20"
+    )
+    mode, msgs, likes = dr.fixed_app_plan(
+        "enterprises.dating.boo",
+        0,
+        counts={"enterprises.dating.boo": 0},
+        modes={"enterprises.dating.boo": "message_likes"},
+        like_caps={"enterprises.dating.boo:message_likes": 20},
+    )
+    assert (mode, msgs, likes) == ("message_likes", 0, 20)
+    assert dr.clean_counts({"enterprises.dating.boo": 0}) == {
+        "enterprises.dating.boo": 0
+    }
+    assert (
         dr.instruction_for("enterprises.dating.boo", 9)
         == "fixed boo likes messages 0 likes 9"
     )
@@ -186,6 +228,45 @@ def test_dating_schedule_integration():
     items = sch["items"]
     assert items[0]["mode"] == "message_likes" and items[0]["likes"] == 20
     assert ds.build_like_caps(sch) == {"enterprises.dating.boo:message_likes": 20}
+
+    zero_msgs = ds.normalize(
+        {
+            "time": "10:00",
+            "device_id": "android_x",
+            "items": [
+                {
+                    "app": "enterprises.dating.boo",
+                    "runs": 1,
+                    "count": 0,
+                    "mode": "message_likes",
+                    "likes": 20,
+                },
+            ],
+        }
+    )
+    assert zero_msgs["items"][0]["count"] == 0
+    assert zero_msgs["items"][0]["likes"] == 20
+    q, counts = ds.build_queue(zero_msgs)
+    assert counts["enterprises.dating.boo"] == 0
+    assert q == ["enterprises.dating.boo"]
+
+    import pytest
+
+    with pytest.raises(ds.ScheduleError, match="likes per run"):
+        ds.normalize(
+            {
+                "time": "10:00",
+                "device_id": "android_x",
+                "items": [
+                    {
+                        "app": "enterprises.dating.boo",
+                        "runs": 1,
+                        "count": 0,
+                        "mode": "likes",
+                    },
+                ],
+            }
+        )
 
 
 def test_cloud_agent_routing():

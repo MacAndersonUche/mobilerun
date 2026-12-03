@@ -30,6 +30,9 @@ Behaviour:
   - Boo Infinity daily-limit sheet (Unlimited Loves / Find your best match
     faster): tap top-left X only (never CONTINUE or plans), then END the run
     as done with note 'daily limit reached' so a workflow can move on.
+  - Launch Boo Infinity marketing upsells: dismiss Close and continue (do NOT
+    mark daily limit). In-deck "Upgrade Now" promo cards: tap Pass/X only
+    (never Upgrade Now) and keep liking / messaging.
   - Handle harmless popups.
   - Message text only from opener library (MESSAGE_BANK fallback).
   - No dashes in UI text.
@@ -86,6 +89,7 @@ BANK = (
 BOO_COORDS = {
     "action_row_y": 0.85,  # Action row vertical position
     "nav_y": 0.95,  # Bottom nav vertical position
+    "pass_x": 0.25,  # Red X / Pass horizontal position
     "like_x": 0.61,  # Big teal heart horizontal position
     "message_x": 0.78,  # Paper-plane arrow horizontal position (direct message from card)
 }
@@ -198,6 +202,47 @@ def scale_coords(
 ) -> Tuple[int, int]:
     """Convert fractional coordinates to absolute screen pixels."""
     return (int(round(x_frac * screen_w)), int(round(y_frac * screen_h)))
+
+
+def is_boo_upgrade_now_card(tree: str) -> bool:
+    """In-deck Boo promo card with Upgrade Now instead of a person profile.
+
+    These sit in the discovery swipe stack with the normal Pass/Like action row.
+    Never tap Upgrade Now; Pass/X and keep going. Not a daily-limit paywall.
+    """
+    if PKG not in _pkg(tree):
+        return False
+    blob = _blob(tree)
+    if "upgrade now" not in blob:
+        return False
+    nodes = _parse_compact_nodes(tree)
+    has_pass = any(
+        _label(n).strip().lower() in ("pass", "x", "✕", "×")
+        or re.search(r"(?:^|_)pass(?:_|button|$)", str(n.get("id") or "").lower())
+        for n in nodes
+        if n.get("clickable") and not n.get("editable")
+    )
+    # Deck chrome (Pass/Like) distinguishes this from a full-screen paywall.
+    return has_pass or boo_on_deck(tree)
+
+
+def boo_pass_button(tree: str, sw: int, sh: int) -> Tuple[int, int]:
+    """Free Pass / X on the discovery action row — never Upgrade Now / paid CTAs."""
+    for n in _parse_compact_nodes(tree):
+        if n.get("x") is None or n.get("editable") or not n.get("clickable"):
+            continue
+        lab = _label(n).strip()
+        lab_l = lab.lower()
+        nid = str(n.get("id") or "").lower().rsplit("/", 1)[-1]
+        if re.search(
+            r"upgrade|continue|subscribe|buy|boost|super|premium|infinity", lab_l
+        ):
+            continue
+        if lab_l in ("pass", "x", "✕", "×") or re.search(
+            r"(?:^|_)pass(?:_|button|$)", nid
+        ):
+            return (int(n["x"]), int(n["y"]))
+    return scale_coords(sw, sh, BOO_COORDS["pass_x"], BOO_COORDS["action_row_y"])
 
 
 def boo_like_button(tree: str, sw: int, sh: int) -> Optional[Tuple[int, int]]:
@@ -692,10 +737,27 @@ def plan_boo_fixed_run(
                 dry_run_verified=True,
             )
 
-    # Daily-limit Boo Infinity sheet: tap X once (never CONTINUE / plans),
-    # then end as done so a workflow moves to the next app. Fallback only.
-    if not dry_run and (is_boo_infinity_paywall(ui_tree) or fr.get("_daily_limit")):
-        if is_boo_infinity_paywall(ui_tree) and not fr.get("_limit_x_tapped"):
+    # Daily-limit Boo Infinity sheet: tap X once (never CONTINUE / plans).
+    # Launch marketing Infinity upsells are closed by paid_popup without
+    # setting _daily_limit. When a real limit hits during the message phase,
+    # dismiss and keep messaging unless messages are already done / blocked.
+    def _daily_limit_done() -> Dict[str, Any]:
+        parts = (
+            [f"{NAME} {mode}: {likes}/{max_likes} likes"]
+            if max_likes
+            else [f"{NAME} {mode}"]
+        )
+        if msgs:
+            parts.append(f"sent {int(fr.get('msg_sent', sent()))}/{msgs}")
+        return _act(
+            "done",
+            "boo_daily_limit",
+            ", ".join(parts) + " — daily limit reached",
+            stopped_reason="daily_limit",
+        )
+
+    if not dry_run and is_boo_infinity_paywall(ui_tree):
+        if not fr.get("_limit_x_tapped"):
             fr["_limit_x_tapped"] = True
             fr["_daily_limit"] = True
             _drop(fr)
@@ -710,19 +772,18 @@ def plan_boo_fixed_run(
         fr.pop("_limit_x_tapped", None)
         fr["_daily_limit"] = True
         _drop(fr)
-        parts = (
-            [f"{NAME} {mode}: {likes}/{max_likes} likes"]
-            if max_likes
-            else [f"{NAME} {mode}"]
-        )
-        if msgs:
-            parts.append(f"sent {int(fr.get('msg_sent', sent()))}/{msgs}")
-        return _act(
-            "done",
-            "boo_daily_limit",
-            ", ".join(parts) + " — daily limit reached",
-            stopped_reason="daily_limit",
-        )
+        if phase == "message" and msgs and sent() < msgs and not fr.get("msg_blocked"):
+            fr["_likes_daily_limit"] = True
+        else:
+            return _daily_limit_done()
+
+    if not dry_run and fr.get("_daily_limit") and not is_boo_infinity_paywall(ui_tree):
+        # Flag set (e.g. by paid_popup after a Like) — finish likes, but do not
+        # abort an unfinished message phase.
+        if phase == "message" and msgs and sent() < msgs and not fr.get("msg_blocked"):
+            fr["_likes_daily_limit"] = True
+        else:
+            return _daily_limit_done()
 
     # Message phase: direct messages from discovery deck via the DM control
     if phase == "message":
@@ -748,6 +809,15 @@ def plan_boo_fixed_run(
             if boo_on_deck(ui_tree):
                 fr["recover"] = 0
                 fr["settle_n"] = 0
+                if not dry_run and is_boo_upgrade_now_card(ui_tree):
+                    xy = boo_pass_button(ui_tree, sw, sh)
+                    return _act(
+                        "tap",
+                        "boo_upgrade_pass",
+                        f"{NAME}: Upgrade Now card — tap Pass/X, never Upgrade Now",
+                        x=int(xy[0]),
+                        y=int(xy[1]),
+                    )
                 sig = boo_card_sig(ui_tree)
                 done_sigs = fr.setdefault("done_sigs", [])
                 if sig and sig in done_sigs:
@@ -809,6 +879,8 @@ def plan_boo_fixed_run(
             fr.pop("msg_recover", None)
 
     # Likes phase
+    if fr.get("_daily_limit") or fr.get("_likes_daily_limit"):
+        return _daily_limit_done()
     if likes >= max_likes:
         return done("finished")
     blob = _blob(ui_tree)
@@ -848,6 +920,17 @@ def plan_boo_fixed_run(
                     return done("finished")
         if dry_run:
             return None
+        # Promo "Upgrade Now" card in the stack: Pass/X only, keep liking.
+        if is_boo_upgrade_now_card(ui_tree):
+            xy = boo_pass_button(ui_tree, sw, sh)
+            fr.pop("awaiting", None)
+            return _act(
+                "tap",
+                "boo_upgrade_pass",
+                f"{NAME}: Upgrade Now card — tap Pass/X, never Upgrade Now",
+                x=int(xy[0]),
+                y=int(xy[1]),
+            )
         xy = boo_like_button(ui_tree, sw, sh)
         if xy:
             fr["awaiting"] = True

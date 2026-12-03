@@ -1,0 +1,13 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<!-- Boo launch marketing Infinity upsell (live 3 Dec 2026 task_123f7af795d1f5a2):
+     Boo Infinity Page + weekly connections promo. Close only — no Unlimited Loves,
+     no Find your best match faster, no priced plans / CONTINUE. Not a daily limit. -->
+<hierarchy windows="1" nodes="8" empty="false" mode="compact" packages="enterprises.dating.boo">
+  <w id="active" t="active" p="enterprises.dating.boo" f="1">
+    <n d="Boo Infinity Page" xy="540,1200" b="0,0,1080,2400"/>
+    <n d="Close" cls="Button" c="1" xy="78,141" b="40,100,120,190"/>
+    <n d="Over 664,537 new connections were made on Boo this week" xy="540,520" b="80,480,1000,560"/>
+    <n d="Boo" xy="400,380" b="280,340,520,420"/>
+    <n d="INFINITY" xy="680,380" b="540,340,820,420"/>
+  </w>
+</hierarchy>

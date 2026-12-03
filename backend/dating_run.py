@@ -239,7 +239,11 @@ def fixed_app_plan(
     if mode == "message":
         return mode, n, 0
     likes = int((like_caps or {}).get(f"{pkg}:{mode}") or DEFAULT_LIKES)
-    return mode, n, max(1, min(MAX_LIKES, likes))
+    likes = max(1, min(MAX_LIKES, likes))
+    # Boo message_likes: messages may be 0 when likes > 0 (likes-only via this mode).
+    if pkg == BOO_PKG and n == 0 and likes > 0:
+        return mode, 0, likes
+    return mode, n, likes
 
 
 _BY_KEY = {v[0]: k for k, v in RUN_APPS.items()}
@@ -278,7 +282,11 @@ MAX_COUNT = 500
 
 
 def clean_counts(raw: Optional[Dict[str, Any]]) -> Dict[str, int]:
-    """Per-app per-run counts keyed by package ({} when none / bad input)."""
+    """Per-app per-run counts keyed by package ({} when none / bad input).
+
+    Boo may store ``0`` (messages=0 with likes covering the run). Other apps
+    still require a positive count.
+    """
     out: Dict[str, int] = {}
     for k, v in (raw or {}).items() if isinstance(raw, dict) else []:
         pkg = resolve_package(str(k))
@@ -286,18 +294,25 @@ def clean_counts(raw: Optional[Dict[str, Any]]) -> Dict[str, int]:
             n = int(v)
         except (TypeError, ValueError):
             continue
-        if pkg and n > 0:
+        if not pkg:
+            continue
+        if n > 0:
             out[pkg] = min(MAX_COUNT, n)
+        elif n == 0 and pkg == BOO_PKG:
+            out[pkg] = 0
     return out
 
 
 def count_for(
     pkg: str, count: Optional[int], counts: Optional[Dict[str, int]] = None
 ) -> Optional[int]:
-    """The app's own per-run number (Hily#like uses Hily's), else ``count``."""
+    """The app's own per-run number (Hily#like uses Hily's), else ``count``.
+
+    Uses ``in`` so an explicit Boo ``0`` is not treated as missing.
+    """
     c = counts or {}
     base = base_package(pkg)
-    if c.get(base):
+    if base in c:
         return int(c[base])
     return count
 
@@ -309,10 +324,16 @@ def run_count(
     if pkg in _LIKE_STEPS:
         return max(1, int(count or 0) or DEFAULT_COUNT)
     _key, kind, cap = RUN_APPS[pkg]
-    n = int(count or 0)
+    if count is None:
+        n = 0
+    else:
+        n = int(count)
     if cap is not None:
         # Fixed caps (Hily 5, FB 50) unless the trigger asks for fewer
         return max(1, min(cap, n or cap))
+    # Boo: explicit 0 messages is valid when likes > 0 (checked in fixed_app_plan).
+    if pkg == BOO_PKG and n == 0:
+        return 0
     return max(1, n or DEFAULT_COUNT)
 
 

@@ -694,13 +694,19 @@ def test_best_apps_session_soft_limits_read_time_no_rerun():
     assert hily["progress"]["messages_sent"] == 0
     assert hily["progress"]["swipes"] == 12
     assert "message limit" in (hily["reason"] or "").lower()
-    assert "12 likes" in (hily["reason"] or "")
+    # Prefer N/M likes from result text when present (never the cap alone).
+    assert "12/25 likes" in (hily["reason"] or "") or "12 likes" in (
+        hily["reason"] or ""
+    )
     assert hily["stopped_reason"] == "message_limit"
 
     boo = by_app["enterprises.dating.boo"]
     assert boo["status"] == "completed"
     assert "daily limit" in (boo["reason"] or "").lower()
     assert boo["stopped_reason"] == "daily_limit"
+    assert boo["progress"]["swipes"] == 0
+    assert "0/4 likes" in (boo["reason"] or "") or "0 likes" in (boo["reason"] or "")
+    assert "4 likes" not in (boo["reason"] or "").replace("0/4 likes", "")
 
     bumble = by_app["com.bumble.app"]
     assert bumble["status"] == "completed"
@@ -726,6 +732,32 @@ def test_normalize_job_outcome_hily_from_result_text_alone():
     assert out["progress"]["messages_sent"] == 0
     assert out["progress"]["swipes"] == 12
     assert out["soft_limit"] == "message limit reached"
+
+
+def test_parse_counts_zero_of_cap_likes_not_denominator():
+    """``0/20 likes`` must parse as 0 sent, never the cap 20."""
+    msgs, likes = ds._parse_counts_from_text(
+        "Boo message_likes: 0/20 likes, sent 0/1 — daily limit reached "
+        "(boo_fixed_run) · p50=2255ms p95=4079ms"
+    )
+    assert msgs == 0
+    assert likes == 0
+
+    job = {
+        "status": "completed",
+        "dating_app": "enterprises.dating.boo",
+        "result": (
+            "Boo message_likes: 0/20 likes, sent 0/1 — daily limit reached "
+            "(boo_fixed_run) · p50=2255ms p95=4079ms"
+        ),
+        "state": {"boo_run": {"likes": 0, "msg_sent": 0, "_daily_limit": True}},
+    }
+    out = ds.normalize_job_outcome(job)
+    assert out["progress"]["swipes"] == 0
+    assert out["progress"]["messages_sent"] == 0
+    assert out["stopped_reason"] == "daily_limit"
+    assert "0/20 likes" in out["reason"]
+    assert "20 likes" not in out["reason"].replace("0/20 likes", "")
 
 
 def test_next_job_after_keeps_workflow_session():
