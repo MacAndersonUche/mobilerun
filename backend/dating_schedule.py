@@ -208,7 +208,11 @@ def normalize(
         try:
             runs = int(it.get("runs") or 1)
             # Keep explicit 0 (Boo messages=0); ``or 5`` would turn 0 into 5.
-            if "count" in it and it.get("count") is not None and str(it.get("count")).strip() != "":
+            if (
+                "count" in it
+                and it.get("count") is not None
+                and str(it.get("count")).strip() != ""
+            ):
                 count = int(it.get("count"))
             else:
                 count = 5
@@ -254,9 +258,7 @@ def normalize(
                             "Boo likes mode: set likes per run to 1 or more"
                         )
                 elif count == 0 and likes_n < 1:
-                    raise ScheduleError(
-                        "Boo: set Max likes when messages per run is 0"
-                    )
+                    raise ScheduleError("Boo: set Max likes when messages per run is 0")
                 elif count + likes_n <= 0:
                     raise ScheduleError(
                         "Boo: set messages or Max likes (total must be more than 0)"
@@ -439,7 +441,11 @@ def build_queue(s: Dict[str, Any]) -> Tuple[List[str], Dict[str, int]]:
         pkg = it["app"]
         if is_coming_soon(pkg):
             continue
-        if "count" in it and it.get("count") is not None and str(it.get("count")).strip() != "":
+        if (
+            "count" in it
+            and it.get("count") is not None
+            and str(it.get("count")).strip() != ""
+        ):
             counts[pkg] = int(it.get("count"))
         else:
             counts[pkg] = 5

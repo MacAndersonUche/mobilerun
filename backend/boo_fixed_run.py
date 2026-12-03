@@ -772,12 +772,7 @@ def plan_boo_fixed_run(
         fr.pop("_limit_x_tapped", None)
         fr["_daily_limit"] = True
         _drop(fr)
-        if (
-            phase == "message"
-            and msgs
-            and sent() < msgs
-            and not fr.get("msg_blocked")
-        ):
+        if phase == "message" and msgs and sent() < msgs and not fr.get("msg_blocked"):
             fr["_likes_daily_limit"] = True
         else:
             return _daily_limit_done()
@@ -785,12 +780,7 @@ def plan_boo_fixed_run(
     if not dry_run and fr.get("_daily_limit") and not is_boo_infinity_paywall(ui_tree):
         # Flag set (e.g. by paid_popup after a Like) — finish likes, but do not
         # abort an unfinished message phase.
-        if (
-            phase == "message"
-            and msgs
-            and sent() < msgs
-            and not fr.get("msg_blocked")
-        ):
+        if phase == "message" and msgs and sent() < msgs and not fr.get("msg_blocked"):
             fr["_likes_daily_limit"] = True
         else:
             return _daily_limit_done()

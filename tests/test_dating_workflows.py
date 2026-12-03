@@ -695,7 +695,9 @@ def test_best_apps_session_soft_limits_read_time_no_rerun():
     assert hily["progress"]["swipes"] == 12
     assert "message limit" in (hily["reason"] or "").lower()
     # Prefer N/M likes from result text when present (never the cap alone).
-    assert "12/25 likes" in (hily["reason"] or "") or "12 likes" in (hily["reason"] or "")
+    assert "12/25 likes" in (hily["reason"] or "") or "12 likes" in (
+        hily["reason"] or ""
+    )
     assert hily["stopped_reason"] == "message_limit"
 
     boo = by_app["enterprises.dating.boo"]
