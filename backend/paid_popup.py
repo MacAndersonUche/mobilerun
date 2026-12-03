@@ -125,25 +125,23 @@ def is_boo_infinity_sheet(tree: str) -> bool:
 
 
 def is_boo_infinity_paywall(tree: str) -> bool:
-    """Full-screen Boo Infinity / Unlimited Loves daily-limit sheet.
+    """Full-screen Boo Infinity / Unlimited Loves sheet (may or may not be a hard limit).
 
     Launch marketing upsells that only brand Boo Infinity and show weekly
     connection promo copy (no Unlimited Loves / best-match / priced plans /
-    out-of-likes wording) are NOT daily-limit paywalls.
+    out-of-likes wording) are NOT Infinity paywalls. Whether likes should
+    stop is decided separately by ``is_boo_daily_limit_text`` / consecutive
+    same-profile paywall streak — a single mid-swipe Infinity upsell is not
+    enough to mark ``_daily_limit``.
     """
     blob = " ".join(_label(n) for n in _parse_compact_nodes(tree or "")).lower()
     if not is_boo_infinity_sheet(tree):
         return False
-    if (
-        "unlimited loves" in blob
-        or "find your best match faster" in blob
-        or "out of likes" in blob
-        or "out of loves" in blob
-        or "no likes left" in blob
-        or "0 left" in blob
-    ):
+    if is_boo_daily_limit_text(tree):
         return True
-    # Priced Infinity plan sheet (CONTINUE / £$€) is the limit paywall.
+    if "unlimited loves" in blob or "find your best match faster" in blob:
+        return True
+    # Priced Infinity plan sheet (CONTINUE / £$€).
     if "infinity" in blob and (
         _PRICE_RE.search(blob) or re.search(r"\bcontinue\b", blob, re.I)
     ):
@@ -151,11 +149,95 @@ def is_boo_infinity_paywall(tree: str) -> bool:
     return False
 
 
+_BOO_DAILY_LIMIT_PHRASES = (
+    "out of likes",
+    "out of loves",
+    "no more likes",
+    "no likes left",
+    "no more loves",
+    "daily limit",
+    "limit reached",
+    "come back tomorrow",
+    "you're all out",
+    "you are all out",
+    "you’re all out",
+    "you're out of likes",
+    "you’re out of likes",
+    "you've run out",
+    "you’ve run out",
+    "0 left",
+)
+
+
+def is_boo_daily_limit_text(tree: str) -> bool:
+    """True when the screen explicitly says likes/loves are exhausted for today."""
+    blob = " ".join(_label(n) for n in _parse_compact_nodes(tree or "")).lower()
+    return any(p in blob for p in _BOO_DAILY_LIMIT_PHRASES)
+
+
 def _boo_awaiting_like(state: Optional[Dict[str, Any]]) -> bool:
     if not isinstance(state, dict):
         return False
     br = state.get("boo_run")
     return isinstance(br, dict) and bool(br.get("awaiting"))
+
+
+def apply_boo_paid_interrupt(tree: str, state: Optional[Dict[str, Any]]) -> bool:
+    """Update boo_run after a paid popup interrupts a like / deck step.
+
+    Returns True when ``_daily_limit`` is (or becomes) set.
+
+    Rules (live task_ee429c4e756c5b50):
+      * Explicit out-of-likes / daily-limit wording → mark daily limit.
+      * A single Boo Infinity / Upgrade / Boost / Super Love upsell right after
+        Like (``awaiting``) is dismissed and likes continue — do NOT mark.
+      * Safety net: if Like → paywall → dismiss → Like again on the **same**
+        profile → paywall again (2+ consecutive, no profile advance), mark
+        daily limit so we never loop forever on a silent out-of-likes sheet.
+    """
+    if not isinstance(state, dict):
+        return False
+    br = state.setdefault("boo_run", {})
+    if not isinstance(br, dict):
+        return False
+
+    awaiting = bool(br.get("awaiting"))
+    if awaiting:
+        br["awaiting"] = False
+        br["unverified"] = int(br.get("unverified") or 0) + 1
+
+    if is_boo_daily_limit_text(tree):
+        br["_daily_limit"] = True
+        br.pop("_paywall_like_streak", None)
+        br.pop("_paywall_like_sig", None)
+        return True
+
+    # Mid-swipe / launch Infinity / generic paid upsell: count only when it
+    # blocked a just-tapped Like on a still-current profile.
+    if awaiting and (is_boo_infinity_sheet(tree) or is_paid_popup(tree)):
+        # Stable key: card sig when known, else a sentinel so two paywalls
+        # with no readable name still count as the same blocked profile.
+        sig = str(br.get("sig") or "") or "_nosig"
+        last = str(br.get("_paywall_like_sig") or "")
+        streak = int(br.get("_paywall_like_streak") or 0) + 1 if last == sig else 1
+        br["_paywall_like_sig"] = sig
+        br["_paywall_like_streak"] = streak
+        if streak >= 2:
+            br["_daily_limit"] = True
+            return True
+        return bool(br.get("_daily_limit"))
+
+    return bool(br.get("_daily_limit"))
+
+
+def reset_boo_paywall_like_streak(state: Optional[Dict[str, Any]]) -> None:
+    """Clear consecutive paywall-after-like streak after a successful like."""
+    if not isinstance(state, dict):
+        return
+    br = state.get("boo_run")
+    if isinstance(br, dict):
+        br.pop("_paywall_like_streak", None)
+        br.pop("_paywall_like_sig", None)
 
 
 def paid_close_target(tree: str) -> Optional[Tuple[int, int, str]]:
@@ -199,18 +281,16 @@ def paid_popup_action(
                         )
                         + 1
                     )
-    # Real Boo Infinity daily-limit sheet (or Infinity after a Like tap):
-    # mark the fixed Boo run so after the X close likes stop. Launch marketing
-    # Infinity upsells are still closed here but must NOT set _daily_limit.
-    if is_boo_infinity_paywall(tree) or (
-        is_boo_infinity_sheet(tree) and _boo_awaiting_like(st)
+    # Boo: dismiss upsells; only mark daily limit on real out-of-likes text or
+    # 2+ consecutive same-profile paywalls after Like (never on a single
+    # Infinity / Upgrade / Boost interrupt just because awaiting was True).
+    br = st.get("boo_run") if isinstance(st.get("boo_run"), dict) else None
+    if (
+        is_boo_infinity_sheet(tree)
+        or is_boo_daily_limit_text(tree)
+        or (br is not None and br.get("awaiting"))
     ):
-        br = st.setdefault("boo_run", {})
-        if isinstance(br, dict):
-            br["_daily_limit"] = True
-            if br.get("awaiting"):
-                br["awaiting"] = False
-                br["unverified"] = int(br.get("unverified") or 0) + 1
+        apply_boo_paid_interrupt(tree, st)
     n = int(st.get("paid_popup_n") or 0) + 1
     st["paid_popup_n"] = n
     st["paid_popups_closed"] = int(st.get("paid_popups_closed") or 0) + 1
