@@ -6462,11 +6462,16 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
         # trip on (a) no-progress + same coords OR (b) absolute consecutive repeats.
         pending_tap = _same_tap_key(action)
         same_coord_n = int(state.get("same_tap_streak") or 0)
-        # r43: fixed like swipes repeat the same coords by design (new card
-        # each time) — the planner bounds them by the per-run count.
-        if _is_fixed_swipe_action(action) and str(
-            action.get("fastpath_step") or ""
-        ).endswith("_fixed_like_swipe"):
+        # r43/r50: fixed like swipes/taps repeat the same coords by design
+        # (new card each time) — the planner bounds them by the per-run count.
+        # Include boo_like_swipe / fixed_like_tap_like_swipe (suffix
+        # "_like_swipe"), not only "*_fixed_like_swipe" — otherwise Boo free
+        # likes at a fixed heart xy trip the loop guard across profiles
+        # (task_ee429c4e756c5b50: repeated tap:752,2025).
+        _like_step = str(action.get("fastpath_step") or "")
+        if _is_fixed_swipe_action(action) and (
+            _like_step.endswith("_like_swipe") or bool(action.get("_free_like"))
+        ):
             pending_tap = None
         if (
             kind in ("tap", "swipe")

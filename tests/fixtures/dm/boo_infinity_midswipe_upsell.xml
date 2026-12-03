@@ -1,0 +1,14 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<!-- Mid-swipe Boo Infinity / Boost upsell (live task_ee429c4e756c5b50 style):
+     appears right after a free Like tap. No out-of-likes / daily-limit wording.
+     Dismiss Close/Back and keep liking — not a hard daily limit by itself. -->
+<hierarchy windows="1" nodes="9" empty="false" mode="compact" packages="enterprises.dating.boo">
+  <w id="active" t="active" p="enterprises.dating.boo" f="1">
+    <n d="Boo Infinity Page" xy="540,1200" b="0,0,1080,2400"/>
+    <n d="Close" cls="Button" c="1" xy="78,141" b="40,100,120,190"/>
+    <n t="BOO INFINITY" xy="540,380" b="120,320,960,440"/>
+    <n t="Get more Loves with Boost" xy="540,520" b="80,480,1000,560"/>
+    <n t="Upgrade" c="1" xy="540,1600" b="120,1520,960,1680"/>
+    <n t="Super Love" c="1" xy="540,1760" b="200,1700,880,1820"/>
+  </w>
+</hierarchy>

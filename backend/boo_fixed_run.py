@@ -27,12 +27,14 @@ Behaviour:
   - Never tap anything paid: rocket, lightning, pink heart if it's a super like,
     coins/premium/paywall screens. If the message arrow hits a paywall (free
     messages used up), dismiss and stop messaging, then continue with likes.
-  - Boo Infinity daily-limit sheet (Unlimited Loves / Find your best match
-    faster): tap top-left X only (never CONTINUE or plans), then END the run
-    as done with note 'daily limit reached' so a workflow can move on.
-  - Launch Boo Infinity marketing upsells: dismiss Close and continue (do NOT
-    mark daily limit). In-deck "Upgrade Now" promo cards: tap Pass/X only
-    (never Upgrade Now) and keep liking / messaging.
+  - Boo Infinity / Upgrade / Boost upsells: dismiss Close/X/Back only (never
+    CONTINUE / Buy / Upgrade). Do NOT mark daily limit on a single mid-swipe
+    upsell just because a Like was awaiting. Mark daily limit only when the
+    screen has real out-of-likes wording, or when Like→paywall repeats on the
+    same profile 2+ times with no advance (silent out-of-likes safety net).
+  - Launch Boo Infinity marketing upsells: dismiss Close and continue.
+    In-deck "Upgrade Now" promo cards: tap Pass/X only (never Upgrade Now)
+    and keep liking / messaging.
   - Handle harmless popups.
   - Message text only from opener library (MESSAGE_BANK fallback).
   - No dashes in UI text.
@@ -737,10 +739,9 @@ def plan_boo_fixed_run(
                 dry_run_verified=True,
             )
 
-    # Daily-limit Boo Infinity sheet: tap X once (never CONTINUE / plans).
-    # Launch marketing Infinity upsells are closed by paid_popup without
-    # setting _daily_limit. When a real limit hits during the message phase,
-    # dismiss and keep messaging unless messages are already done / blocked.
+    # Boo Infinity / paid sheets: tap X once (never CONTINUE / plans). Daily
+    # limit is marked only on explicit out-of-likes text or 2+ consecutive
+    # same-profile paywalls after Like — a single mid-swipe upsell continues.
     def _daily_limit_done() -> Dict[str, Any]:
         parts = (
             [f"{NAME} {mode}: {likes}/{max_likes} likes"]
@@ -756,30 +757,63 @@ def plan_boo_fixed_run(
             stopped_reason="daily_limit",
         )
 
-    if not dry_run and is_boo_infinity_paywall(ui_tree):
+    def _apply_paid_interrupt() -> bool:
+        try:
+            from paid_popup import apply_boo_paid_interrupt as _mark
+        except ImportError:  # pragma: no cover
+            from backend.paid_popup import (  # type: ignore
+                apply_boo_paid_interrupt as _mark,
+            )
+        return bool(_mark(ui_tree, st))
+
+    def _is_boo_infinity_overlay() -> bool:
+        """Full-screen Infinity sheet only — never deck chrome (Boost / Super Love)."""
+        if is_boo_infinity_paywall(ui_tree):
+            return True
+        try:
+            from paid_popup import is_boo_infinity_sheet as _sheet
+        except ImportError:  # pragma: no cover
+            from backend.paid_popup import is_boo_infinity_sheet as _sheet  # type: ignore
+        return bool(_sheet(ui_tree))
+
+    if not dry_run and _is_boo_infinity_overlay():
+        _apply_paid_interrupt()
         if not fr.get("_limit_x_tapped"):
             fr["_limit_x_tapped"] = True
-            fr["_daily_limit"] = True
             _drop(fr)
             xy = _paywall_close_xy(ui_tree)
+            why = (
+                "daily limit paywall"
+                if fr.get("_daily_limit")
+                else "Infinity / paid upsell"
+            )
             return _act(
                 "tap",
                 "boo_limit_close",
-                f"{NAME}: daily limit paywall — tap X top-left, never CONTINUE or plans",
+                f"{NAME}: {why} — tap X top-left, never CONTINUE or plans",
                 x=int(xy[0]),
                 y=int(xy[1]),
             )
         fr.pop("_limit_x_tapped", None)
-        fr["_daily_limit"] = True
         _drop(fr)
-        if phase == "message" and msgs and sent() < msgs and not fr.get("msg_blocked"):
-            fr["_likes_daily_limit"] = True
-        else:
-            return _daily_limit_done()
+        if fr.get("_daily_limit"):
+            # Paywall still up after X → cannot message through it; stop.
+            # If the sheet is gone and messages remain, defer likes-stop only.
+            if (
+                phase == "message"
+                and msgs
+                and sent() < msgs
+                and not fr.get("msg_blocked")
+                and not is_boo_infinity_paywall(ui_tree)
+            ):
+                fr["_likes_daily_limit"] = True
+            else:
+                return _daily_limit_done()
+        # Upsell dismissed without a real limit — keep messaging / liking.
 
     if not dry_run and fr.get("_daily_limit") and not is_boo_infinity_paywall(ui_tree):
-        # Flag set (e.g. by paid_popup after a Like) — finish likes, but do not
-        # abort an unfinished message phase.
+        # Flag set (e.g. by paid_popup after real limit / streak) — finish
+        # likes, but do not abort an unfinished message phase.
         if phase == "message" and msgs and sent() < msgs and not fr.get("msg_blocked"):
             fr["_likes_daily_limit"] = True
         else:
@@ -916,6 +950,13 @@ def plan_boo_fixed_run(
                 fr["same"] = 0
                 likes += 1
                 fr["likes"] = likes
+                try:
+                    from paid_popup import reset_boo_paywall_like_streak as _rst
+                except ImportError:  # pragma: no cover
+                    from backend.paid_popup import (  # type: ignore
+                        reset_boo_paywall_like_streak as _rst,
+                    )
+                _rst(st)
                 if likes >= max_likes:
                     return done("finished")
         if dry_run:
