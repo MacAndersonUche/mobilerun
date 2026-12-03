@@ -36,6 +36,10 @@ Behaviour:
     In-deck "Upgrade Now" promo cards: tap Pass/X only (never Upgrade Now)
     and keep liking / messaging.
   - Handle harmless popups.
+  - NEVER return open_app when Boo is already the foreground package
+    (tree packages=, window p=, or cloud_agent FG hint). Recover in-app
+    via Match/Discover tab → wait → Close/X → Back (varied ladder) so the
+    executor never hits "App already open" ×3 Fixed-swipe-stuck.
   - Message text only from opener library (MESSAGE_BANK fallback).
   - No dashes in UI text.
 
@@ -79,6 +83,21 @@ BANK = (
     "good morning",
 )
 
+# Deck recovery ladder (live task_1123b443ebc553ae): after paid_popup Back the
+# a11y tree can omit packages= while UsageStats still reports Boo FG. Returning
+# open_app then hits cloud_agent's "already open" refuse ×3 → Fixed swipe stuck.
+# Rungs deliberately differ so same-decision never fires on recovery.
+_DECK_RECOVER_LADDER = (
+    "tab",
+    "wait",
+    "back",
+    "tab",
+    "wait",
+    "close",
+    "back",
+    "wait",
+)
+
 # Fractional coordinates (screen width/height fractions) for Boo's discovery screen.
 # Derived from Mac's portrait SM-G996B screenshot (~1080x2400).
 # Action row sits at ~85% screen height; buttons spread horizontally:
@@ -91,6 +110,7 @@ BANK = (
 BOO_COORDS = {
     "action_row_y": 0.85,  # Action row vertical position
     "nav_y": 0.95,  # Bottom nav vertical position
+    "match_x": 0.125,  # Match / Discover bottom-nav tab
     "pass_x": 0.25,  # Red X / Pass horizontal position
     "like_x": 0.61,  # Big teal heart horizontal position
     "message_x": 0.78,  # Paper-plane arrow horizontal position (direct message from card)
@@ -124,8 +144,49 @@ def _label(n: Dict[str, Any]) -> str:
 
 
 def _pkg(tree: str) -> str:
+    """Package list from hierarchy header, else active-window ``p=``."""
     m = re.search(r'packages="([^"]*)"', tree or "")
+    if m and m.group(1).strip():
+        return m.group(1)
+    m = re.search(
+        r'<w\b[^>]*\bid="active"[^>]*\bp="([^"]+)"',
+        tree or "",
+        re.I,
+    )
+    if m:
+        return m.group(1)
+    m = re.search(r'<w\b[^>]*\bp="([^"]+)"', tree or "", re.I)
     return m.group(1) if m else ""
+
+
+def boo_in_foreground(
+    tree: str,
+    package: str = "",
+    state: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """True when Boo owns the foreground (tree packages / window p / FG hint).
+
+    cloud_agent often knows FG via UsageStats (``package=`` / ``fg_package``)
+    even when the compact tree omits ``packages=`` after a paid-popup Back.
+    """
+    if PKG in _pkg(tree):
+        return True
+    t = tree or ""
+    if f'p="{PKG}"' in t or f"p='{PKG}'" in t:
+        return True
+    fg = (package or "").lower().strip()
+    if not fg and isinstance(state, dict):
+        fg = str(
+            state.get("fg_package")
+            or state.get("package")
+            or state.get("_force_fg_package")
+            or ""
+        ).lower()
+    if PKG in fg or fg in (PKG, "boo", "enterprises.dating.boo"):
+        return True
+    if "boo" in fg and "dating" in fg:
+        return True
+    return False
 
 
 def _blob(tree: str) -> str:
@@ -481,8 +542,15 @@ def _act(kind: str, step: str, reason: str, **kw: Any) -> Dict[str, Any]:
 
 
 def _recent_open(history: Optional[List[Any]], fr: Dict[str, Any]) -> bool:
-    """True when Boo was just opened and the discovery deck may still be loading."""
-    if int(fr.get("settle_n") or 0) > 0 and int(fr.get("settle_n") or 0) < 5:
+    """True when Boo was just opened and the discovery deck may still be loading.
+
+    settle_n only counts as "still opening" for the first splash waits (<3).
+    After that the deck-recover ladder must run — otherwise settle_n=3..4
+    forever short-circuits to wait and never taps Match / Back (and paired
+    with a missing packages= attr used to fall through to open_app).
+    """
+    sn = int(fr.get("settle_n") or 0)
+    if 0 < sn < 3:
         return True
     for h in reversed(list(history or [])[-8:]):
         hl = str(h).lower()
@@ -492,6 +560,10 @@ def _recent_open(history: Optional[List[Any]], fr: Dict[str, Any]) -> bool:
             return True
         if hl.startswith("tap(") or "typed " in hl or "swiped" in hl:
             break
+        # Paid-popup dismiss after a like is not a fresh open — keep scanning
+        # only until a real open/tap boundary.
+        if "paid popup" in hl or "went back" in hl:
+            continue
     return False
 
 
@@ -504,6 +576,105 @@ def _settle_wait(fr: Dict[str, Any]) -> Dict[str, Any]:
         f"{NAME}: opening — wait for discovery cards (never Back on splash)",
         seconds=1.5,
         delay_s=1.5,
+    )
+
+
+def boo_match_tab(tree: str, sw: int, sh: int) -> Tuple[int, int, str]:
+    """Match / Discover bottom-nav tab — a11y first, else fractional xy."""
+    for n in _parse_compact_nodes(tree):
+        if n.get("x") is None or not n.get("clickable") or n.get("editable"):
+            continue
+        lab = _label(n).lower()
+        nid = str(n.get("id") or "").lower()
+        y = int(n.get("y") or 0)
+        if y < int(sh * 0.85) and y < 2000:
+            continue
+        if any(
+            t in lab or t in nid
+            for t in ("match", "discover", "explore", "swipe", "home")
+        ):
+            if any(
+                t in lab for t in ("message", "spotlight", "universe", "chat", "inbox")
+            ):
+                continue
+            return int(n["x"]), int(n["y"]), "a11y"
+    xy = scale_coords(sw, sh, BOO_COORDS["match_x"], BOO_COORDS["nav_y"])
+    return xy[0], xy[1], "xy"
+
+
+def _modal_close_xy(tree: str, sw: int, sh: int) -> Optional[Tuple[int, int]]:
+    """Close/X on a leftover sheet — never Continue/Buy/Upgrade."""
+    for n in _parse_compact_nodes(tree):
+        if n.get("x") is None or not n.get("clickable") or n.get("editable"):
+            continue
+        x, y = int(n["x"]), int(n["y"])
+        lab = _label(n).lower()
+        nid = str(n.get("id") or "").lower()
+        if any(t in lab for t in ("continue", "upgrade", "buy", "subscribe", "boost")):
+            continue
+        if any(
+            t in lab or t in nid for t in ("close", "dismiss", "cancel", "×", "✕")
+        ) or (lab in ("x",) and y < int(sh * 0.35)):
+            return x, y
+    hit = _paywall_close_xy(tree)
+    if hit and int(hit[1]) < int(sh * 0.4):
+        return int(hit[0]), int(hit[1])
+    return None
+
+
+def _deck_recover_action(
+    fr: Dict[str, Any],
+    tree: str,
+    sw: int,
+    sh: int,
+    recover_n: int,
+) -> Dict[str, Any]:
+    """In-app recovery toward the discovery deck — never open_app while FG=Boo."""
+    rung = _DECK_RECOVER_LADDER[(max(1, recover_n) - 1) % len(_DECK_RECOVER_LADDER)]
+    if rung == "wait":
+        return _act(
+            "wait",
+            f"boo_recover_wait_{recover_n}",
+            f"{NAME}: recover #{recover_n} — wait for discovery cards",
+            seconds=1.2,
+            delay_s=1.2,
+            _ignore_same_decision=True,
+        )
+    if rung == "back":
+        return _act(
+            "press_button",
+            f"boo_recover_back_{recover_n}",
+            f"{NAME}: recover #{recover_n} — Back toward the cards",
+            button="back",
+            _ignore_same_decision=True,
+        )
+    if rung == "close":
+        xy = _modal_close_xy(tree, sw, sh)
+        if xy:
+            return _act(
+                "tap",
+                f"boo_recover_close_{recover_n}",
+                f"{NAME}: recover #{recover_n} — dismiss sheet Close/X",
+                x=int(xy[0]),
+                y=int(xy[1]),
+                _ignore_same_decision=True,
+            )
+        return _act(
+            "press_button",
+            f"boo_recover_close_back_{recover_n}",
+            f"{NAME}: recover #{recover_n} — no Close, Back to clear sheet",
+            button="back",
+            _ignore_same_decision=True,
+        )
+    # rung == "tab": Match / Discover bottom nav
+    x, y, src = boo_match_tab(tree, sw, sh)
+    return _act(
+        "tap",
+        f"boo_recover_match_{recover_n}",
+        f"{NAME}: recover #{recover_n} — Match/Discover tab ({src})",
+        x=int(x),
+        y=int(y),
+        _ignore_same_decision=True,
     )
 
 
@@ -673,11 +844,18 @@ def plan_boo_fixed_run(
     state: Optional[Dict[str, Any]] = None,
     dry_run: bool = False,
     message: Optional[str] = None,
+    package: str = "",
 ) -> Optional[Dict[str, Any]]:
     mode, msgs, max_likes = parse(instruction)
     if not mode:
         return None
     st = state if isinstance(state, dict) else {}
+    # Prefer explicit FG from cloud_agent (UsageStats) over tree packages=.
+    fg_hint = (package or "").strip() or str(
+        st.get("fg_package") or st.get("package") or st.get("_force_fg_package") or ""
+    )
+    if fg_hint:
+        st["fg_package"] = fg_hint
     fr = st.setdefault("boo_run", {})
     fr.setdefault("likes", 0)
     phase = fr.setdefault(
@@ -702,6 +880,7 @@ def plan_boo_fixed_run(
                 stopped_reason="no_saved_templates",
             )
     pk = _pkg(ui_tree)
+    fg = boo_in_foreground(ui_tree, package=fg_hint, state=st)
     sw, sh = screen_size_from_tree(ui_tree)
     kw = dict(
         pkg=PKG,
@@ -875,7 +1054,7 @@ def plan_boo_fixed_run(
                             x=xy[0],
                             y=xy[1],
                         )
-            elif PKG in pk:
+            elif fg or PKG in pk:
                 # Splash / loading after open: wait, never Back (Back closes Boo).
                 if _recent_open(history, fr) and not boo_on_deck(ui_tree):
                     return _settle_wait(fr)
@@ -887,13 +1066,9 @@ def plan_boo_fixed_run(
                     return ia
                 n_try = int(fr.get("msg_recover") or 0) + 1
                 fr["msg_recover"] = n_try
-                if n_try <= 3:
-                    return _act(
-                        "press_button",
-                        "boo_back_deck",
-                        f"{NAME}: Back to discovery deck",
-                        button="back",
-                    )
+                if n_try <= 6:
+                    # Varied in-app recover — never open_app while Boo is FG.
+                    return _deck_recover_action(fr, ui_tree, sw, sh, n_try)
                 fr["msg_sent"] = sent()
                 fr["msg_end"] = "could not return to deck"
                 fr["phase"] = phase = "likes"
@@ -990,7 +1165,7 @@ def plan_boo_fixed_run(
         return None
     # After open_app, Boo's splash/loading tree is not yet the deck. Waiting
     # keeps the app open; Back closes it (28 Nov task_971af0d3 — open/Back loop).
-    if PKG in pk and _recent_open(history, fr) and not boo_on_deck(ui_tree):
+    if fg and _recent_open(history, fr) and not boo_on_deck(ui_tree):
         return _settle_wait(fr)
     ia = handle_interrupt(ui_tree, fr, text, PLANNER, **kw)
     if ia:
@@ -1009,12 +1184,13 @@ def plan_boo_fixed_run(
             "boo_lost",
             f"{NAME}: could not get back to the cards after {MAX_RECOVER} tries ({likes} likes)",
         )
-    if PKG not in pk:
+    # NEVER open_app while Boo is already FG — that guarantees the cloud_agent
+    # "App already open → refusing another open_app" ×3 Fixed-swipe-stuck loop
+    # (live task_1123b443ebc553ae after paid_popup Back).
+    if not fg:
         fr["settle_n"] = 0
         return _act("open_app", "boo_open", f"Open {NAME}", app=NAME, package=PKG)
     # Prefer one settle wait before Back when the tree is sparse (splash).
     if int(fr.get("settle_n") or 0) < 3 and len(ui_tree or "") < 2500:
         return _settle_wait(fr)
-    return _act(
-        "press_button", "boo_back", f"{NAME}: Back toward the cards", button="back"
-    )
+    return _deck_recover_action(fr, ui_tree, sw, sh, r)

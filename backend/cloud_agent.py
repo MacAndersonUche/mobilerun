@@ -2287,6 +2287,10 @@ def plan_next_action(
         except ImportError:
             from backend.boo_fixed_run import plan_boo_fixed_run  # type: ignore
         st_boo = agent_state if isinstance(agent_state, dict) else {}
+        # Forward FG package so boo_fixed_run never open_app's while already FG
+        # (tree packages= can be missing after paid_popup Back).
+        if package and isinstance(st_boo, dict):
+            st_boo["fg_package"] = str(package)
         boo_act = plan_boo_fixed_run(
             instruction,
             ui_tree,
@@ -2294,6 +2298,7 @@ def plan_next_action(
             state=st_boo,
             dry_run=dry_run,
             message=_instruction_text(instruction),
+            package=str(package or ""),
         )
         if boo_act is None:
             boo_act = {
@@ -6562,9 +6567,18 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
                     reason = f"App already open ({fg or app_name})"
                     action = {"action": "done", "reason": reason}
                 else:
-                    # Re-plan with stronger continue hint for multi-step goals
+                    # Re-plan with stronger continue hint for multi-step goals.
+                    # Stamp FG on state so fixed planners (Boo) recover in-app
+                    # instead of emitting open_app again.
+                    if fg:
+                        state["fg_package"] = fg
+                        state["_force_fg_package"] = fg
                     history_hint = list(history) + [
-                        f"Opened {app_name}[already] — continue next sub-goal"
+                        f"Opened {app_name}[already] — continue next sub-goal",
+                        (
+                            f"hint: FG={fg or app_name} — do NOT open_app; "
+                            "tap/wait/back in-app next"
+                        ),
                     ]
                     action = plan_next_action(
                         instruction,
@@ -6585,6 +6599,9 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
                         # compose step instead of hard-failing.
                         instr_l = (instruction or "").lower()
                         macai_sms = "macai" in instr_l or "5550100" in instr_l
+                        fixed_dating = _fixed_swipe_run(
+                            instruction, state
+                        ) or _dating_fixed_no_llm(job, instruction, action, state)
                         if macai_sms and (
                             kind in ("open_app", "start_app")
                             or "already open" in reason.lower()
@@ -6599,6 +6616,35 @@ def run_one_agent_step(job: Dict[str, Any]) -> Dict[str, Any]:
                             }
                             kind = "type"
                             reason = action["reason"]
+                        elif fixed_dating and kind in ("open_app", "start_app"):
+                            # Fixed dating (Boo/Hily/…) must NEVER enter the
+                            # fail→exec_handoff×3 "Fixed swipe stuck" loop when
+                            # FG already matches. Inject an in-app settle wait.
+                            n_ref = int(state.get("_fg_open_refuse_n") or 0) + 1
+                            state["_fg_open_refuse_n"] = n_ref
+                            planner = str(
+                                action.get("planner")
+                                or state.get("swipe_mode")
+                                or "fixed_fg_guard"
+                            )
+                            action = {
+                                "action": "wait",
+                                "seconds": 1.0,
+                                "delay_s": 1.0,
+                                "reason": (
+                                    f"App already open (fg={fg}) — wait in-app "
+                                    f"instead of open_app loop (#{n_ref})"
+                                ),
+                                "planner": planner,
+                                "llm_provider": None,
+                                "_no_llm_handoff": True,
+                                "fastpath_step": f"fixed_fg_open_refuse_wait_{n_ref}",
+                                "_ignore_same_decision": True,
+                            }
+                            kind = "wait"
+                            reason = action["reason"]
+                            state["same_decision_n"] = 0
+                            state["last_decision_key"] = None
                         elif kind == "fail" and "already open" in reason.lower():
                             reason = (
                                 "App already open — planner must tap/type/send next; "
