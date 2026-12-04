@@ -207,6 +207,7 @@ def hily_plan(
 
     Message + likes: messages from Likes sent; Finder hearts =
     ``max(0, max_likes - messages)``. max_likes is never below messages.
+    messages may be 0 when likes > 0 (skip messaging, Finder likes only).
     """
     mode = (modes or {}).get(HILY_PKG) or DEFAULT_MODE[HILY_PKG]
     likes = int((like_caps or {}).get(f"{HILY_PKG}:{mode}") or DEFAULT_LIKES)
@@ -214,6 +215,9 @@ def hily_plan(
     if mode == "likes":
         return mode, 0, likes
     msgs = run_count(HILY_PKG, count, counts)
+    # Message + likes: messages may be 0 when likes > 0 (likes-only via this mode).
+    if msgs == 0 and likes > 0:
+        return mode, 0, likes
     return mode, msgs, max(likes, msgs)
 
 
@@ -284,8 +288,8 @@ MAX_COUNT = 500
 def clean_counts(raw: Optional[Dict[str, Any]]) -> Dict[str, int]:
     """Per-app per-run counts keyed by package ({} when none / bad input).
 
-    Boo may store ``0`` (messages=0 with likes covering the run). Other apps
-    still require a positive count.
+    Boo / Hily may store ``0`` (messages=0 with likes covering the run). Other
+    apps still require a positive count.
     """
     out: Dict[str, int] = {}
     for k, v in (raw or {}).items() if isinstance(raw, dict) else []:
@@ -298,7 +302,7 @@ def clean_counts(raw: Optional[Dict[str, Any]]) -> Dict[str, int]:
             continue
         if n > 0:
             out[pkg] = min(MAX_COUNT, n)
-        elif n == 0 and pkg == BOO_PKG:
+        elif n == 0 and pkg in (BOO_PKG, HILY_PKG):
             out[pkg] = 0
     return out
 
@@ -308,7 +312,7 @@ def count_for(
 ) -> Optional[int]:
     """The app's own per-run number (Hily#like uses Hily's), else ``count``.
 
-    Uses ``in`` so an explicit Boo ``0`` is not treated as missing.
+    Uses ``in`` so an explicit Boo / Hily ``0`` is not treated as missing.
     """
     c = counts or {}
     base = base_package(pkg)
@@ -329,6 +333,10 @@ def run_count(
     else:
         n = int(count)
     if cap is not None:
+        # Hily: explicit 0 messages is valid when likes > 0 (checked in hily_plan).
+        # Missing count (None) still uses the fixed cap default (5).
+        if pkg == HILY_PKG and count is not None and n == 0:
+            return 0
         # Fixed caps (Hily 5, FB 50) unless the trigger asks for fewer
         return max(1, min(cap, n or cap))
     # Boo: explicit 0 messages is valid when likes > 0 (checked in fixed_app_plan).

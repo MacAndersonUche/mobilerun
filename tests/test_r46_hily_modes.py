@@ -42,8 +42,24 @@ def _xy(a):
     return (a.get("x"), a.get("y"))
 
 
+_TEST_OPENERS = {
+    "version": 1,
+    "opener_mode": "templates",
+    "templates": [
+        {
+            "id": "t1",
+            "text": "hey how are you",
+            "enabled": True,
+            "time_bucket": "any",
+        }
+    ],
+}
+
+
 def _run(inst, trees, st=None):
     st = {} if st is None else st
+    # Planner requires an enabled saved opener library for the message phase.
+    st.setdefault("opener_library", dict(_TEST_OPENERS))
     out = []
     for t in trees:
         # Fixture MBM trees expect "hey how are you". Live runs pick from the
@@ -59,6 +75,7 @@ def _run(inst, trees, st=None):
         )
         if "message" in inst and hr.get("phase") == "message":
             fc = hr.setdefault("fc", {})
+            fc.setdefault("opener_library", dict(_TEST_OPENERS))
             bulk = fc.setdefault("bulk_message_new", {"done": 0, "typed": False})
             bulk["text"] = "hey how are you"
         a = plan_hily_fixed_run(inst, t, [], state=st)
@@ -72,6 +89,8 @@ def _run(inst, trees, st=None):
 def test_parse_instruction():
     assert parse_hily_instruction("fixed hily likes 40") == (0, 40)
     assert parse_hily_instruction("fixed hily message 5 likes 30") == (5, 30)
+    # messages=0 + likes>0 is a valid message_likes plan (likes-only via this mode)
+    assert parse_hily_instruction("fixed hily message 0 likes 20") == (0, 20)
     # messages capped at 5; likes never below messages
     assert parse_hily_instruction("fixed hily message 9 likes 2") == (5, 5)
     assert parse_hily_instruction("send 5 first contact messages on hily") is None
@@ -83,6 +102,47 @@ def test_likes_to_do_formula():
     assert likes_to_do(5, 5) == 0
     assert likes_to_do(0, 15) == 15
     assert likes_to_do(3, 2) == 0  # max_likes floored to msgs at parse time
+
+
+def test_message_likes_zero_messages_skips_to_likes():
+    """messages=0 likes>0: skip message phase, go straight to Finder likes."""
+    acts, st = _run(
+        "fixed hily message 0 likes 2",
+        [CHATS] + [FINDER] * 5,
+    )
+    steps = [a.get("fastpath_step", "") for a in acts if a]
+    assert not any(s.startswith("hily_fixed_fc_") for s in steps)
+    assert "hily_run_fixed_like_swipe" in steps
+    assert st["hily_run"].get("phase") in ("likes", "finished")
+    assert int(st["hily_run"].get("sent") or 0) == 0
+    assert int(st["hily_run"].get("likes") or 0) == 2
+    done = [a for a in acts if a and a.get("action") == "done"]
+    assert done
+    reason = done[-1].get("reason") or ""
+    assert "sent 0/0" in reason
+    assert "2/2 Finder likes" in reason
+    for a in acts:
+        assert a.get("action") != "type"
+        assert _xy(a) not in (CRUSH_XY, DISCOVER_XY)
+
+
+def test_message_likes_zero_messages_from_message_phase_state():
+    """Even if prior state left phase=message, msgs=0 must not open Likes sent."""
+    st = {
+        "hily_run": {
+            "likes": 0,
+            "sent": 0,
+            "phase": "message",
+            "fc": {"bulk_message_new": {"done": 0, "typed": False}},
+        }
+    }
+    a = plan_hily_fixed_run("fixed hily message 0 likes 2", FINDER, [], state=st)
+    # Skip messaging → likes phase on Finder (heart tap or deck wait).
+    assert a["action"] in ("press_button", "wait", "tap")
+    assert not str(a.get("fastpath_step") or "").startswith("hily_fixed_fc_")
+    assert st["hily_run"]["phase"] == "likes"
+    assert st["hily_run"].get("messages_complete") is True
+    assert st["hily_run"].get("msg_end") == "sent 0/0"
 
 
 def test_modes_and_like_caps_per_mode():
@@ -109,6 +169,26 @@ def test_modes_and_like_caps_per_mode():
         inst("com.hily.app", None, {"com.hily.app": 3}, None, caps)
         == "fixed hily message 3 likes 500"
     )
+    # messages=0 + likes>0 via message_likes
+    assert (
+        inst(
+            "com.hily.app",
+            0,
+            counts={"com.hily.app": 0},
+            modes={"com.hily.app": "message_likes"},
+            like_caps={"com.hily.app:message_likes": 20},
+        )
+        == "fixed hily message 0 likes 20"
+    )
+    mode, msgs, likes = dating_run.hily_plan(
+        0,
+        counts={"com.hily.app": 0},
+        modes={"com.hily.app": "message_likes"},
+        like_caps={"com.hily.app:message_likes": 20},
+    )
+    assert (mode, msgs, likes) == ("message_likes", 0, 20)
+    assert dating_run.clean_counts({"com.hily.app": 0}) == {"com.hily.app": 0}
+    assert dating_run.run_count("com.hily.app", 0, {"com.hily.app": 0}) == 0
     # default mode = Message + likes, default 30 likes, 5 messages
     assert inst("com.hily.app", None) == "fixed hily message 5 likes 30"
 
@@ -178,6 +258,27 @@ def test_schedule_keeps_hily_mode_and_likes():
         }
     )
     assert d["items"][0]["mode"] == "message_likes" and d["items"][0]["likes"] == 30
+
+    zero_msgs = normalize(
+        {
+            "time": "10:00",
+            "device_id": "phone1",
+            "items": [
+                {
+                    "app": "com.hily.app",
+                    "runs": 1,
+                    "count": 0,
+                    "mode": "message_likes",
+                    "likes": 20,
+                },
+            ],
+        }
+    )
+    assert zero_msgs["items"][0]["count"] == 0
+    assert zero_msgs["items"][0]["likes"] == 20
+    q, counts = build_queue(zero_msgs)
+    assert counts["com.hily.app"] == 0
+    assert q == ["com.hily.app"]
 
 
 # ---- planner ---------------------------------------------------------------
@@ -334,14 +435,20 @@ def test_message_likes_counters_5_15_5_5_0_15():
 
 def test_no_envelopes_left_still_runs_remaining_likes():
     st = {
+        "opener_library": dict(_TEST_OPENERS),
         "hily_run": {
             "likes": 0,
             "sent": 1,
             "phase": "message",
             "fc": {
-                "bulk_message_new": {"done": 1, "_ls_tapped": True, "_ls_scrolls": 4}
+                "opener_library": dict(_TEST_OPENERS),
+                "bulk_message_new": {
+                    "done": 1,
+                    "_ls_tapped": True,
+                    "_ls_scrolls": 4,
+                },
             },
-        }
+        },
     }
     # Empty Likes sent ends the message phase; remaining hearts still run.
     a = plan_hily_fixed_run(
@@ -390,18 +497,20 @@ def test_cloud_agent_routes_hily_without_llm():
     assert ca._fixed_swipe_run("fixed hily message 5 likes 30", {})
     assert ca._is_fixed_swipe_action(a)
     st2: Dict[str, Any] = {
+        "opener_library": dict(_TEST_OPENERS),
         "hily_run": {
             "likes": 2,
             "sent": 0,
             "phase": "message",
             "fc": {
+                "opener_library": dict(_TEST_OPENERS),
                 "bulk_message_new": {
                     "done": 0,
                     "typed": False,
                     "text": "hey how are you",
-                }
+                },
             },
-        }
+        },
     }
     t = ca.plan_next_action(
         "fixed hily message 2 likes 4", MBM, [], package="com.hily.app", agent_state=st2

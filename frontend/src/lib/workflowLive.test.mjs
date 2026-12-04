@@ -178,6 +178,19 @@ assert.equal(
   ),
   'Boo 0/1 messages, 0 likes, daily limit reached'
 );
+// Hily message_likes with messages=0: show 0/0 messages, not missing.
+assert.equal(
+  formatAppStatusLine(
+    {
+      label: 'Hily',
+      status: 'completed',
+      reason: 'Hily Message + likes finished - sent 0/0, 20/20 Finder likes',
+      progress: { messages_sent: 0, swipes: 20 },
+    },
+    { target: 0, likesTarget: 20 }
+  ),
+  'Hily 0/0 messages, 20/20 likes'
+);
 
 const completedView = formatWorkflowStatus(
   {

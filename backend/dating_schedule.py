@@ -220,8 +220,8 @@ def normalize(
             raise ScheduleError("runs and count must be numbers")
         runs = max(1, min(MAX_RUNS_PER_APP, runs))
         mode = str(it.get("mode") or "").strip().lower()
-        if pkg == "enterprises.dating.boo":
-            # Boo: messages may be 0 when Max likes > 0 (total > 0).
+        if pkg in ("enterprises.dating.boo", "com.hily.app"):
+            # Boo / Hily: messages may be 0 when Max likes > 0 (total > 0).
             count = max(0, min(MAX_COUNT, count))
         else:
             count = max(1, min(MAX_COUNT, count))
@@ -240,6 +240,16 @@ def normalize(
             except (TypeError, ValueError):
                 raise ScheduleError("max likes must be a number")
             item["likes"] = max(1, min(MAX_LIKES, likes))
+            if item["mode"] == "message_likes":
+                likes_n = int(item.get("likes") or 0)
+                if count == 0 and likes_n < 1:
+                    raise ScheduleError(
+                        "Hily: set Max likes when messages per run is 0"
+                    )
+                if count + likes_n <= 0:
+                    raise ScheduleError(
+                        "Hily: set messages or Max likes (total must be more than 0)"
+                    )
         if pkg in FIXED_APP_MODES:
             # r50: Boo / Breeze / Taimi / Pure / 3Fun modes (+ Max likes)
             modes_ok = FIXED_APP_MODES[pkg]

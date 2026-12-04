@@ -25,7 +25,9 @@ import {
   DEFAULT_LIKES,
   isComingSoonApp,
   booMessagesLikesError,
+  hilyMessagesLikesError,
   BOO_PKG,
+  HILY_PKG,
 } from '../lib/datingRun';
 import {
   DAY_LABELS,
@@ -281,9 +283,14 @@ export default function DatingSchedules(props: Props) {
         if (!rl.ok) errs.push(`${name} ${rl.error}`);
         else likes = rl.n;
       }
-      if (i.app === BOO_PKG && mode === 'message_likes' && rc.ok) {
-        const cross = booMessagesLikesError(rc.n, likes ?? DEFAULT_LIKES);
-        if (cross) errs.push(cross);
+      if (mode === 'message_likes' && rc.ok) {
+        if (i.app === BOO_PKG) {
+          const cross = booMessagesLikesError(rc.n, likes ?? DEFAULT_LIKES);
+          if (cross) errs.push(cross);
+        } else if (i.app === HILY_PKG) {
+          const cross = hilyMessagesLikesError(rc.n, likes ?? DEFAULT_LIKES);
+          if (cross) errs.push(cross);
+        }
       }
       return {
         ...i,

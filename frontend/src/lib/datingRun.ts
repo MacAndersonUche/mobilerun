@@ -274,7 +274,7 @@ export function likeCapHint(pkg: string, mode: string): string {
   if (pkg !== HILY_PKG) return '';
   return mode === 'likes'
     ? `Max ${LIKES_MAX} · free hearts from Finder`
-    : `Max ${LIKES_MAX} · messages from Likes sent, then free hearts for the rest (max likes minus messages)`;
+    : `Max ${LIKES_MAX} · messages from Likes sent, then free hearts for the rest (0 messages = Finder likes only)`;
 }
 /** Hily in Likes only sends no messages, so its message box is hidden. */
 export function showsCount(pkg: string, modes: Record<string, string>): boolean {
@@ -380,8 +380,8 @@ export function formatWorkingTodayTotals(totals: {
 /** Hint shown under a count box: the real cap only (no minimum clamp). */
 export function runCountHint(pkg: string): string {
   if (pkg === 'com.facebook.katana') return 'Max 50 (Facebook Dating limit)';
-  if (pkg === 'com.hily.app')
-    return `Max ${HILY_MESSAGES_MAX} · messages from Likes sent, then Finder hearts (max likes minus messages)`;
+  if (pkg === HILY_PKG)
+    return `Max ${HILY_MESSAGES_MAX} · 0 messages ok when Max likes is set`;
   if (pkg === BOO_PKG)
     return `Max ${RUN_COUNT_MAX} · 0 messages ok when Max likes is set`;
   return `Max ${RUN_COUNT_MAX}`;
@@ -415,11 +415,12 @@ export function parseCountInput(
 }
 
 /**
- * Boo message_likes may set messages per run to 0 when Max likes > 0.
- * Boo likes mode uses the same box for likes, so 0 is never allowed there.
+ * Boo / Hily message_likes may set messages per run to 0 when Max likes > 0.
+ * Likes-only modes use the same box for likes (Boo) or hide it (Hily), so 0
+ * is never allowed there.
  */
 export function allowsZeroRunCount(pkg: string, mode?: string): boolean {
-  return pkg === BOO_PKG && mode === 'message_likes';
+  return (pkg === BOO_PKG || pkg === HILY_PKG) && mode === 'message_likes';
 }
 
 export function parseRunCount(
@@ -440,20 +441,38 @@ export function clampRunCount(pkg: string, n: unknown, mode?: string): number {
 }
 
 /**
- * Cross-check Boo message_likes: messages may be 0 only when likes > 0.
+ * Cross-check message_likes: messages may be 0 only when likes > 0.
  * Returns an error string, or null when ok.
  */
+export function messagesLikesError(
+  appLabel: string,
+  messages: number,
+  likes: number
+): string | null {
+  const label = (appLabel || 'App').trim() || 'App';
+  const m = Math.floor(Number(messages));
+  const l = Math.floor(Number(likes));
+  if (!Number.isFinite(m) || !Number.isFinite(l))
+    return `${label}: enter messages and likes`;
+  if (m < 0 || l < 0) return `${label}: messages and likes must be 0 or more`;
+  if (m + l <= 0)
+    return `${label}: set messages or Max likes (total must be more than 0)`;
+  if (m === 0 && l < 1) return `${label}: set Max likes when messages is 0`;
+  return null;
+}
+
 export function booMessagesLikesError(
   messages: number,
   likes: number
 ): string | null {
-  const m = Math.floor(Number(messages));
-  const l = Math.floor(Number(likes));
-  if (!Number.isFinite(m) || !Number.isFinite(l)) return 'Boo: enter messages and likes';
-  if (m < 0 || l < 0) return 'Boo: messages and likes must be 0 or more';
-  if (m + l <= 0) return 'Boo: set messages or Max likes (total must be more than 0)';
-  if (m === 0 && l < 1) return 'Boo: set Max likes when messages is 0';
-  return null;
+  return messagesLikesError('Boo', messages, likes);
+}
+
+export function hilyMessagesLikesError(
+  messages: number,
+  likes: number
+): string | null {
+  return messagesLikesError('Hily', messages, likes);
 }
 
 /** The card's own number, else the default. */
