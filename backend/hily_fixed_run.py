@@ -10,6 +10,7 @@ Likes-only: Finder hearts only, up to L.
 Instructions (dating_run):
   ``fixed hily likes L``              — Likes only (L Finder hearts)
   ``fixed hily message M likes L``    — Message + likes (M msgs, L-M hearts)
+  ``fixed hily message 0 likes L``    — Skip messaging; Finder likes only (L)
 
 Coordinates (S21+ 1080x2400):
   Finder tab   ``bottomNavTab_1`` (142, 2190) — id from the Finder map; the
@@ -121,16 +122,22 @@ _FINDER_RECOVER_LADDER = (
 _LIKES_SENT_TO_FINDER_LADDER = ("tab", "wait", "tab", "wait")
 
 _RE = re.compile(r"\bfixed\s+hily\s+(?:message\s+(\d+)\s+)?likes\s+(\d+)", re.I)
+_EXPLICIT_MESSAGE = re.compile(r"\bfixed\s+hily\s+message\b", re.I)
 
 
 def parse_hily_instruction(instruction: str) -> Optional[Tuple[int, int]]:
-    """-> (messages, max_likes); messages 0 = Likes only."""
+    """-> (messages, max_likes); messages 0 = skip messaging / Likes only."""
     m = _RE.search(instruction or "")
     if not m:
         return None
     msgs = min(MESSAGE_CAP, int(m.group(1) or 0))
     likes = min(MAX_LIKES, max(int(m.group(2)), msgs, 1))
     return msgs, likes
+
+
+def _explicit_message_plan(instruction: str) -> bool:
+    """True for ``fixed hily message M likes L`` (including M=0)."""
+    return bool(_EXPLICIT_MESSAGE.search(instruction or ""))
 
 
 def likes_to_do(msgs: int, max_likes: int) -> int:
@@ -321,11 +328,12 @@ def plan_hily_fixed_run(
         hr["phase"] = "likes"
     likes = int(hr.get("likes") or 0)
     phase = str(hr.get("phase") or ("message" if msgs else "likes"))
-    mode = "Message + likes" if msgs else "Likes only"
+    want_msg_summary = msgs > 0 or _explicit_message_plan(instruction)
+    mode = "Message + likes" if want_msg_summary else "Likes only"
 
     if dry_run:
         dry_bits = []
-        if msgs:
+        if want_msg_summary:
             dry_bits.append(f"send {msgs} messages from Likes sent")
         if extra_likes:
             dry_bits.append(f"like {extra_likes} in Finder")
@@ -341,7 +349,7 @@ def plan_hily_fixed_run(
 
     def _finish_reason() -> str:
         bits = [f"Hily {mode} finished"]
-        if msgs:
+        if want_msg_summary:
             bits.append(hr.get("msg_end") or f"sent {int(hr.get('sent') or 0)}/{msgs}")
         bits.append(f"{likes}/{extra_likes} Finder likes")
         if hr.get("match_msgs"):
@@ -352,6 +360,25 @@ def plan_hily_fixed_run(
 
     # Message phase: delegate to the verified Likes-sent → envelope planner
     if phase == "message":
+        # messages=0: never open Activity / Likes sent; go straight to Finder.
+        if msgs <= 0:
+            hr["sent"] = int(hr.get("sent") or 0)
+            hr["msg_end"] = "sent 0/0"
+            hr["messages_complete"] = True
+            if extra_likes > 0 and likes < extra_likes:
+                hr["phase"] = "likes"
+                hr["recover"] = 0
+                hr.pop("_ls_finder_n", None)
+                return plan_hily_fixed_run(
+                    instruction,
+                    ui_tree,
+                    history,
+                    state=st,
+                    dry_run=dry_run,
+                    message=message,
+                )
+            hr["phase"] = "finished"
+            return _act("done", "hily_run_done", _finish_reason(), False)
         fc_state = hr.setdefault("fc", {})
         try:
             from mobilerun.dating.openers import (

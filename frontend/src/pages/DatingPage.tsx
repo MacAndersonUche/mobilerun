@@ -25,7 +25,9 @@ import {
   parseLikeCap,
   showsCount,
   booMessagesLikesError,
+  hilyMessagesLikesError,
   BOO_PKG,
+  HILY_PKG,
   sortDatingApps,
   RUNNABLE_APPS,
   ensureRunnableConfigApps,
@@ -461,14 +463,17 @@ export default function DatingPage() {
           if (r.ok) nextCaps[key] = r.n;
           else likeErrs[key] = r.error;
         });
-        // Boo message_likes: messages=0 is ok only when Max likes > 0.
+        // Boo / Hily message_likes: messages=0 is ok only when Max likes > 0.
         startApps.forEach((pkg) => {
-          if (pkg !== BOO_PKG) return;
+          if (pkg !== BOO_PKG && pkg !== HILY_PKG) return;
           const mode = runModeFor(pkg, runModes);
           if (mode !== 'message_likes') return;
           const msgs = next[pkg] ?? runCountFor(pkg, runCounts);
           const likes = nextCaps[likeCapKey(pkg, mode)] ?? likeCapFor(pkg, mode, likeCaps);
-          const cross = booMessagesLikesError(msgs, likes);
+          const cross =
+            pkg === HILY_PKG
+              ? hilyMessagesLikesError(msgs, likes)
+              : booMessagesLikesError(msgs, likes);
           if (cross) errs[pkg] = cross;
         });
         setCountErrors(errs);
