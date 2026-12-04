@@ -2484,9 +2484,11 @@ def plan_bulk_swipe(
             bulk["_hily_finder_nav_n"] = tries + 1
             bulk.pop("_deck_settle_done", None)  # allow settle after each try
             st["bulk_swipe"] = bulk
-            labeled = _nav_tab_center(ui_tree, "Finder") or _exact_label_center(
-                ui_tree, "Finder", y_min=1800
-            )
+            labeled = _nav_tab_center(
+                ui_tree,
+                "Finder",
+                ids=("bottomNavTab_1", "id/bottomNavTab_1"),
+            ) or _exact_label_center(ui_tree, "Finder", y_min=1800)
             if labeled:
                 xy = (int(labeled[0]), int(labeled[1]))
             else:
@@ -4974,7 +4976,18 @@ def plan_bulk_message_new(
             if not bulk.get("_hily_new_to_chats"):
                 bulk["_hily_new_to_chats"] = True
                 st["bulk_message_new"] = bulk
-                xy = DM_APP_PROFILES.get("hily", {}).get("inbox_tab_xy") or (341, 2190)
+                xy = (
+                    _nav_tab_center(
+                        ui_tree,
+                        "Chats",
+                        ids=("bottomNavTab_2", "id/bottomNavTab_2"),
+                    )
+                    or DM_APP_PROFILES.get("hily", {}).get("inbox_tab_xy")
+                    or (
+                        341,
+                        2190,
+                    )
+                )
                 return _fp(
                     {
                         "action": "tap",
@@ -5026,9 +5039,17 @@ def plan_bulk_message_new(
                 if not bulk.get("_hily_new_to_chats_after_miss"):
                     bulk["_hily_new_to_chats_after_miss"] = True
                     st["bulk_message_new"] = bulk
-                    xy = DM_APP_PROFILES.get("hily", {}).get("inbox_tab_xy") or (
-                        341,
-                        2190,
+                    xy = (
+                        _nav_tab_center(
+                            ui_tree,
+                            "Chats",
+                            ids=("bottomNavTab_2", "id/bottomNavTab_2"),
+                        )
+                        or DM_APP_PROFILES.get("hily", {}).get("inbox_tab_xy")
+                        or (
+                            341,
+                            2190,
+                        )
                     )
                     return _fp(
                         {

@@ -9,7 +9,9 @@ from backend.hily_fixed_first_contact import (
     ACTIVITY_TAB_XY,
     CRUSH_XY,
     DAILY_CAP,
+    DISCOVER_TAB_XY,
     SEND_XY,
+    _bottom_tab_xy,
     plan_hily_fixed_first_contact,
 )
 
@@ -247,3 +249,55 @@ def test_likes_sent_tab_fails_after_three_misses():
     assert acts[3]["action"] == "fail"
     assert "Likes sent tab did not open" in (acts[3].get("reason") or "")
     assert st["bulk_message_new"]["done"] == 0
+
+
+def test_bottom_tab_xy_old_nav_order():
+    """Pre–4 Dec 2026: Activity ≈739, Discover ≈540."""
+    tree = (FIX / "hily_nav_old_order.xml").read_text(encoding="utf-8")
+    ax, ay = _bottom_tab_xy(tree, "bottomNavTab_4", "Activity", ACTIVITY_TAB_XY)
+    dx, dy = _bottom_tab_xy(tree, "bottomNavTab_7", "Discover", DISCOVER_TAB_XY)
+    assert abs(ax - 739) <= 2
+    assert abs(dx - 540) <= 2
+    assert 2100 <= ay <= 2260 and 2100 <= dy <= 2260
+
+    act = plan_hily_fixed_first_contact(
+        "send 2 first contact messages on Hily",
+        tree,
+        ["Opened Hily"],
+        state={"bulk_message_new": {"done": 0, "text": "hey how are you"}},
+        dry_run=False,
+        message="hey how are you",
+        target=2,
+        package="com.hily.app",
+    )
+    assert act is not None
+    assert act.get("action") == "tap"
+    assert abs(int(act["x"]) - 739) <= 2
+    assert act.get("fastpath_step") == "hily_fixed_fc_activity"
+
+
+def test_bottom_tab_xy_new_nav_order_dec4():
+    """4 Dec 2026 reorder: Activity ≈341, Discover ≈739 (ids unchanged)."""
+    tree = (FIX / "hily_nav_new_order.xml").read_text(encoding="utf-8")
+    ax, ay = _bottom_tab_xy(tree, "bottomNavTab_4", "Activity", ACTIVITY_TAB_XY)
+    dx, dy = _bottom_tab_xy(tree, "bottomNavTab_7", "Discover", DISCOVER_TAB_XY)
+    assert abs(ax - 341) <= 2
+    assert abs(dx - 739) <= 2
+    assert 2100 <= ay <= 2260 and 2100 <= dy <= 2260
+    # Hardcoded 740 would hit Discover on the new layout — must not.
+    assert abs(ax - 740) > 50
+
+    act = plan_hily_fixed_first_contact(
+        "send 2 first contact messages on Hily",
+        tree,
+        ["Opened Hily"],
+        state={"bulk_message_new": {"done": 0, "text": "hey how are you"}},
+        dry_run=False,
+        message="hey how are you",
+        target=2,
+        package="com.hily.app",
+    )
+    assert act is not None
+    assert act.get("action") == "tap"
+    assert abs(int(act["x"]) - 341) <= 2
+    assert act.get("fastpath_step") == "hily_fixed_fc_activity"

@@ -326,3 +326,86 @@ def test_without_fg_hint_still_opens_when_not_boo():
     )
     assert act is not None
     assert act["action"] == "open_app"
+
+
+def test_after_send_wait_opens_boo_when_hily_foreground():
+    """task_9395603d26f9b443: paid_popup Back left Hily FG during send wait.
+
+    Old path kept emitting 'awaiting send animation / next card' ×3 →
+    Fixed swipe stuck. Must open_app Boo when not FG; never while Boo IS FG.
+    """
+    hily_tree = (
+        '<hierarchy windows="1" nodes="3" empty="false" mode="compact" '
+        'packages="com.hily.app">'
+        '<w id="active" t="active" p="com.hily.app" f="1">'
+        '<n t="Evie, 22" i="userNameAgeField" xy="300,1700"/>'
+        '<n i="ActionButton_LIKE" d="Like" c="1" xy="750,1959"/>'
+        '<n i="bottomNavTab_1" d="Finder" c="1" xy="142,2190"/>'
+        "</w></hierarchy>"
+    )
+    assert not boo_in_foreground(hily_tree, package="com.hily.app")
+    inst = "fixed boo message_likes messages 2 likes 10"
+    msg = "hey how are you"
+    st = {
+        "boo_run": {
+            "likes": 0,
+            "phase": "message",
+            "match_msgs": 0,
+            "after_send": {"to": "Amy", "taps": 1, "waits": 0},
+            "opener": {"text": msg},
+            "recover": 0,
+        },
+        "fg_package": "com.hily.app",
+    }
+    hist = [
+        f"Opened Boo[{PKG}]",
+        "tap — Boo: send 'hey' to Amy (paper plane arrow)",
+        "Went back (GLOBAL_ACTION_BACK) — Paid popup — Back "
+        "(never Continue/Buy/Upgrade) (paid_popup_guard)",
+    ]
+    act = plan_boo_fixed_run(
+        inst,
+        hily_tree,
+        hist,
+        state=st,
+        dry_run=False,
+        package="com.hily.app",
+        message=msg,
+    )
+    assert act is not None
+    assert act["action"] == "open_app"
+    assert act.get("fastpath_step") == "boo_open"
+    assert "waiting for the send animation" not in (act.get("reason") or "").lower()
+
+    # Same pending state but Boo still FG → wait, never open_app (PR #165).
+    boo_tree = (
+        '<hierarchy windows="1" nodes="2" empty="false" mode="compact" '
+        f'packages="{PKG}">'
+        f'<w id="active" t="active" p="{PKG}" f="1">'
+        '<n d="Boo" xy="540,200"/>'
+        '<n t="Sending…" xy="540,900"/>'
+        "</w></hierarchy>"
+    )
+    st_fg = {
+        "boo_run": {
+            "likes": 0,
+            "phase": "message",
+            "match_msgs": 0,
+            "after_send": {"to": "Amy", "taps": 1, "waits": 0},
+            "opener": {"text": msg},
+            "recover": 0,
+        },
+        "fg_package": PKG,
+    }
+    wait = plan_boo_fixed_run(
+        inst,
+        boo_tree,
+        hist,
+        state=st_fg,
+        dry_run=False,
+        package=PKG,
+        message=msg,
+    )
+    assert wait is not None
+    assert wait["action"] == "wait"
+    assert "send animation" in (wait.get("reason") or "").lower()

@@ -1,0 +1,13 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<!-- Hily bottom nav pre–4 Dec 2026: Finder 142, Chats 341, Discover 540, Activity 739, Me 938 -->
+<hierarchy windows="1" nodes="10" partial="false" empty="false" mode="compact" packages="com.hily.app">
+<w id="active" t="active" p="com.hily.app" f="1">
+ <n t="Evie, 22" i="userNameAgeField" xy="300,1700" b="80,1660,600,1740"/>
+ <n i="ActionButton_LIKE" d="Like" c="1" xy="750,1959" b="670,1890,830,2028"/>
+ <n t="Finder" d="Finder" i="bottomNavTab_1" cls="View" c="1" xy="142,2190" b="42,2127,242,2253"/>
+ <n t="Chats" d="Chats" i="bottomNavTab_2" cls="View" c="1" xy="341,2190" b="242,2127,441,2253"/>
+ <n t="Discover" d="Discover" i="bottomNavTab_7" cls="View" c="1" xy="540,2190" b="441,2127,640,2253"/>
+ <n t="Activity" d="Activity" i="bottomNavTab_4" cls="View" c="1" xy="739,2190" b="640,2127,839,2253"/>
+ <n t="Me" d="Me" i="bottomNavTab_5" cls="View" c="1" xy="938,2190" b="839,2127,1038,2253"/>
+</w>
+</hierarchy>
