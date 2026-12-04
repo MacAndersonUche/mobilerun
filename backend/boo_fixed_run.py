@@ -691,6 +691,9 @@ def _composer_step(
     text: str,
     opener_store: Dict[str, Any],
     msg_limit: int,
+    *,
+    package: str = "",
+    state: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """One planner step while a Boo DM is in flight; None when not applicable.
 
@@ -817,6 +820,18 @@ def _composer_step(
             fr.pop("composer", None)
             opener_store.clear()
             return None
+        # After paid_popup Back the FG can leave Boo (live: Hily). Waiting on
+        # the send animation then repeats ×3 → Fixed swipe stuck. Re-open Boo;
+        # never open_app while Boo IS already foreground (PR #165).
+        if not boo_in_foreground(tree, package=package, state=state):
+            fr["settle_n"] = 0
+            return _act(
+                "open_app",
+                "boo_open",
+                f"Open {NAME}",
+                app=NAME,
+                package=PKG,
+            )
         pending["waits"] = int(pending.get("waits") or 0) + 1
         if pending["waits"] > 8:
             fr.pop("after_send", None)
@@ -1005,7 +1020,15 @@ def plan_boo_fixed_run(
         # for the send animation to clear and the NEXT card to show before moving on.
         # Send budget guard prevents tapping send arrow once attempted+confirmed >= limit.
         if not dry_run:
-            act = _composer_step(ui_tree, fr, text, opener_store, msgs)
+            act = _composer_step(
+                ui_tree,
+                fr,
+                text,
+                opener_store,
+                msgs,
+                package=fg_hint,
+                state=st,
+            )
             if act is not None:
                 return act
             m = fr.get("match") or {}

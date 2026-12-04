@@ -9,9 +9,10 @@ Verified on the S21+ (1080x2400), 23 Nov 2026:
   Charlotte — "hello pretty lady" via sendMessageButton (980, 1329)
   Allowance: 9 → 8 after the first send.
 
-Route: Activity (740, 2190) → Likes sent (900, 265) → chat_request
-envelope → type a message-bank line → Send. Never tap deck Crush,
-icebreakers, They liked you, Boost/rocket, or send when allowance is 0.
+Route: Activity (tree ``bottomNavTab_4``, was 740/now ~341) → Likes sent
+(900, 265) → chat_request envelope → type a message-bank line → Send.
+Never tap deck Crush, icebreakers, They liked you, Boost/rocket, or send
+when allowance is 0.
 """
 
 from __future__ import annotations
@@ -64,6 +65,9 @@ MESSAGE_BANK = (
     "good morning",
 )
 DAILY_CAP = 5
+# Fallback map (pre–4 Dec 2026 order). Live taps must resolve via
+# ``_bottom_tab_xy`` — Hily reordered the bottom nav; ids stayed the same
+# but x positions moved (Activity 740→341, Discover 540→739, Chats 341→540).
 ACTIVITY_TAB_XY = (740, 2190)
 LIKES_SENT_XY = (900, 265)
 SEND_XY = (980, 1329)
@@ -71,6 +75,43 @@ CLOSE_XY = (74, 160)
 CRUSH_XY = (540, 1959)  # deck Major Crush — never
 TEXT_INPUT_XY = (540, 1344)
 DISCOVER_TAB_XY = (540, 2190)  # bottomNavTab_7 Discover
+FINDER_TAB_XY = (142, 2190)  # bottomNavTab_1 Finder
+_NAV_Y_LO = 2100
+_NAV_Y_HI = 2260
+
+
+def _bottom_tab_xy(
+    tree: str,
+    tab_id: str,
+    label: str,
+    fallback: Tuple[int, int],
+) -> Tuple[int, int]:
+    """Centre of a Hily bottom-nav tab from the a11y tree.
+
+    Prefer resource-id (``bottomNavTab_4`` Activity, ``_7`` Discover,
+    ``_1`` Finder — ids unchanged after the 4 Dec 2026 reorder). Else match
+    label text in the bottom band (y≈2100–2260). Fall back to the S21 map
+    constant only when the tree has no hit.
+    """
+    c = _tree_id_center(tree, tab_id, f"id/{tab_id}")
+    if c:
+        return (int(c[0]), int(c[1]))
+    want = (label or "").strip().lower()
+    if want:
+        for n in _parse_compact_nodes(tree or ""):
+            y = int(n.get("y") or 0)
+            if not (_NAV_Y_LO <= y <= _NAV_Y_HI):
+                continue
+            if n.get("x") is None:
+                continue
+            fields = (
+                str(n.get("text") or "").strip().lower(),
+                str(n.get("desc") or "").strip().lower(),
+                str(n.get("label") or "").strip().lower(),
+            )
+            if want in fields:
+                return (int(n["x"]), y)
+    return (int(fallback[0]), int(fallback[1]))
 
 
 def allowed_message(
@@ -966,11 +1007,14 @@ def plan_hily_fixed_first_contact(
         if not hily_on_top_picks_grid(ui_tree) or hily_on_chats_list(ui_tree):
             bulk["_discover_misses"] = int(bulk.get("_discover_misses") or 0) + 1
             st["bulk_message_new"] = bulk
+            dx, dy = _bottom_tab_xy(
+                ui_tree, "bottomNavTab_7", "Discover", DISCOVER_TAB_XY
+            )
             return _fp(
                 {
                     "action": "tap",
-                    "x": DISCOVER_TAB_XY[0],
-                    "y": DISCOVER_TAB_XY[1],
+                    "x": dx,
+                    "y": dy,
                     "reason": f"Back to Hily Discover for the next new person ({planner})",
                     "planner": planner,
                     "llm_provider": None,
@@ -1010,11 +1054,12 @@ def plan_hily_fixed_first_contact(
             )
         bulk["_via_discover"] = True
         st["bulk_message_new"] = bulk
+        dx, dy = _bottom_tab_xy(ui_tree, "bottomNavTab_7", "Discover", DISCOVER_TAB_XY)
         return _fp(
             {
                 "action": "tap",
-                "x": DISCOVER_TAB_XY[0],
-                "y": DISCOVER_TAB_XY[1],
+                "x": dx,
+                "y": dy,
                 "reason": (
                     f"Likes sent has no free envelopes left ({done}/{cap}) — "
                     f"go to Discover for new people ({planner})"
@@ -1056,11 +1101,12 @@ def plan_hily_fixed_first_contact(
             },
             "hily_fixed_fc_activity_fail",
         )
+    ax, ay = _bottom_tab_xy(ui_tree, "bottomNavTab_4", "Activity", ACTIVITY_TAB_XY)
     return _fp(
         {
             "action": "tap",
-            "x": ACTIVITY_TAB_XY[0],
-            "y": ACTIVITY_TAB_XY[1],
+            "x": ax,
+            "y": ay,
             "reason": (f"Open Hily Activity for Likes-sent first-contact ({planner})"),
             "planner": planner,
             "llm_provider": None,

@@ -16,7 +16,9 @@ Coordinates (S21+ 1080x2400):
                xy fallback matches the 24 Nov screenshot nav row, not tapped
                live by this planner yet.
   Free Like    ``ActionButton_LIKE`` (750, 1959) — verified map (never CRUSH 540,1959)
-  Activity tab (740, 2190), Likes sent (900, 265), envelope ``chat_request``,
+  Activity tab ``bottomNavTab_4`` (tree centre; was 740, now ~341 after
+               4 Dec 2026 nav reorder), Likes sent (900, 265), envelope
+               ``chat_request``,
   MBM send ``sendMessageButton`` (980, 1329) — verified 23 Nov (Shann, Charlotte).
 The message part reuses ``plan_hily_fixed_first_contact`` (send confirm,
 allowance 0 → stop, paywall → Back, never Crush) with its Discover fallback

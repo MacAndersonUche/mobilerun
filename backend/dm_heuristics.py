@@ -518,9 +518,15 @@ DM_APP_PROFILES: Dict[str, Dict[str, Any]] = {
         "deck_card_id_prefix": "finderCardUser",
         "inbox_labels": ("Chats", "Messages", "Inbox"),
         "inbox_tab_labels": ("Chats",),
-        "inbox_tab_xy": (341, 2190),  # bottomNavTab_2
+        # Fallbacks only — 4 Dec 2026 Hily reordered bottom nav (ids same,
+        # x moved: Chats 341→540, Activity 740→341, Discover 540→739). Prefer
+        # ``_nav_tab_center`` / ``_bottom_tab_xy`` from the live tree.
+        "inbox_tab_xy": (341, 2190),  # bottomNavTab_2 (pre-reorder fallback)
+        "inbox_tab_ids": ("bottomNavTab_2", "id/bottomNavTab_2"),
         "deck_tab_xy": (142, 2190),  # bottomNavTab_1 Finder
-        "activity_tab_xy": (740, 2190),  # bottomNavTab_4
+        "deck_tab_ids": ("bottomNavTab_1", "id/bottomNavTab_1"),
+        "activity_tab_xy": (740, 2190),  # bottomNavTab_4 (pre-reorder fallback)
+        "activity_tab_ids": ("bottomNavTab_4", "id/bottomNavTab_4"),
         "new_chat_labels": ("Chats",),
         "search_labels": ("Search", "Search…"),
         "search_ids": ("dialogsSearchButton", "id/dialogsSearchButton"),
@@ -6670,7 +6676,16 @@ def heuristic_dm_send(
                     },
                     "hily_recover_before_nav",
                 )
-            tab = profile.get("inbox_tab_xy") or (341, 2190)
+            tab = (
+                _nav_tab_center(
+                    ui_tree,
+                    "Chats",
+                    ids=tuple(profile.get("inbox_tab_ids") or ())
+                    or ("bottomNavTab_2", "id/bottomNavTab_2"),
+                )
+                or profile.get("inbox_tab_xy")
+                or (341, 2190)
+            )
             return _fp(
                 {
                     "action": "tap",
