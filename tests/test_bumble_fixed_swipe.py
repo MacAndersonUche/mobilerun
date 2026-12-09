@@ -389,6 +389,134 @@ def test_bumble_compliment_picker_backs_out_never_swipes():
     assert act.get("x1") is None
 
 
+def test_compliments_left_after_swipe_closes_and_continues():
+    """task_0b0731aec95c2fdd: compliments composer mid-run must not fail the job.
+
+    After like swipe 1/5 the tree shows '3 Compliments left' + top-left Close.
+    Planner closes it (never send/buy), returns to the deck, and keeps liking
+    until the target — done stays 0 for the interrupted swipe.
+    """
+    composer = (FIXTURES / "bumble_compliments_left_composer.xml").read_text()
+    assert bumble_fixed_guard(composer)
+    assert "compliments left" in bumble_fixed_guard(composer).lower()
+
+    st = {
+        "bulk_swipe": {
+            "done": 0,
+            "target": 5,
+            "awaiting_verify": True,
+            "_fixed_top_done": True,
+            "mode": "fixed",
+        }
+    }
+    hist = [
+        "Bumble fixed like swipe 1/5 200,1200 -> 980,1200 (300ms) "
+        "on 1080x2400 (bumble_fixed)"
+    ]
+    close = plan_bumble_fixed_swipe(
+        "fixed swipe 5 on bumble",
+        composer,
+        hist,
+        state=st,
+        package="com.bumble.app",
+        dry_run=False,
+    )
+    assert close["action"] == "tap"
+    assert (close["x"], close["y"]) == (77, 134)
+    assert close.get("label", "").lower() == "close"
+    assert "compliments left" in close["reason"].lower()
+    assert "nothing bought" in close["reason"].lower()
+    assert close["action"] != "fail"
+    assert st["bulk_swipe"]["done"] == 0
+    assert st["bulk_swipe"].get("awaiting_verify") is False
+    assert st["bulk_swipe"].get("_fixed_top_done") is False
+
+    # Back on the People deck: scroll to top once, then resume likes.
+    top = plan_bumble_fixed_swipe(
+        "fixed swipe 5 on bumble",
+        KALIA,
+        hist + [close["reason"]],
+        state=st,
+        package="com.bumble.app",
+        dry_run=False,
+    )
+    assert top["action"] == "swipe"
+    assert top["fastpath_step"] == "bumble_fixed_scroll_top"
+
+    like = plan_bumble_fixed_swipe(
+        "fixed swipe 5 on bumble",
+        KALIA,
+        hist + [close["reason"], top["reason"]],
+        state=st,
+        package="com.bumble.app",
+        dry_run=False,
+    )
+    assert like["action"] == "swipe"
+    assert like["x1"] == 200 and like["x2"] == 980
+    assert "1/5" in like["reason"]
+    assert st["bulk_swipe"]["done"] == 0
+    assert like["action"] != "fail"
+
+
+def test_compliments_left_partial_dump_backs_out_never_fails():
+    """Partial a11y dump may omit Close — Back out, then keep swiping."""
+    partial = (FIXTURES / "bumble_compliments_left_partial_no_close.xml").read_text()
+    st = {
+        "bulk_swipe": {
+            "done": 0,
+            "target": 3,
+            "awaiting_verify": True,
+            "_fixed_top_done": True,
+            "mode": "fixed",
+        }
+    }
+    hist = [
+        "Bumble fixed like swipe 1/3 200,1200 -> 980,1200 (300ms) "
+        "on 1080x2400 (bumble_fixed)"
+    ]
+    back = plan_bumble_fixed_swipe(
+        "fixed swipe 3 on bumble",
+        partial,
+        hist,
+        state=st,
+        package="com.bumble.app",
+        dry_run=False,
+    )
+    assert back["action"] == "press_button" and back["button"] == "back"
+    assert "compliments" in back["reason"].lower()
+    assert "nothing bought" in back["reason"].lower()
+    assert back["action"] != "fail"
+    assert st["bulk_swipe"]["done"] == 0
+
+    # After dismiss: scroll-to-top once, then complete all 3 likes on a clean deck.
+    st["bulk_swipe"]["_fixed_top_done"] = True
+    hist = [back["reason"]]
+    for n in range(1, 4):
+        act = plan_bumble_fixed_swipe(
+            "fixed swipe 3 on bumble",
+            KALIA,
+            hist,
+            state=st,
+            package="com.bumble.app",
+            dry_run=False,
+        )
+        assert act["action"] == "swipe", act
+        assert f"{n}/3" in act["reason"]
+        hist = hist + [act["reason"]]
+
+    finished = plan_bumble_fixed_swipe(
+        "fixed swipe 3 on bumble",
+        KALIA,
+        hist,
+        state=st,
+        package="com.bumble.app",
+        dry_run=False,
+    )
+    assert finished["action"] == "done"
+    assert st["bulk_swipe"]["done"] == 3
+    assert "3/3" in finished["reason"]
+
+
 def test_badoo_matches_sheet_taps_maybe_later_when_present():
     # Video (24 Nov 2026): dismiss the "10 new matches" sheet with a safe
     # label when one is in the tree — never "See my matches".

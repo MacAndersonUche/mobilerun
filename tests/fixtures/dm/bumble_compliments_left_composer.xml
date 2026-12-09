@@ -1,0 +1,15 @@
+<hierarchy windows="1" nodes="15" partial="true" empty="false" mode="compact" packages="com.bumble.app">
+<w id="active" t="active" p="com.bumble.app" f="1" kids="1">
+ <!-- Live task_0b0731aec95c2fdd step_5 (9 Dec 2026): full-screen compliments
+      composer still loading (skeleton), top-left X + "3 Compliments left". -->
+ <n d="Close" c="1" xy="77,134" b="40,90,120,180"/>
+ <n t="3" xy="980,140" b="940,100,1020,180"/>
+ <n t="3 Compliments left" xy="820,140" b="640,100,1000,180"/>
+ <n cls="View" xy="540,360" b="80,300,1000,420"/>
+ <n cls="View" xy="540,480" b="80,440,1000,520"/>
+ <n cls="View" xy="300,900" b="80,700,520,1100"/>
+ <n cls="View" xy="780,900" b="560,700,1000,1100"/>
+ <n cls="View" xy="300,1400" b="80,1200,520,1600"/>
+ <n cls="View" xy="780,1400" b="560,1200,1000,1600"/>
+</w>
+</hierarchy>

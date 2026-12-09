@@ -667,15 +667,52 @@ _DISMISS_LABELS = (
     "cancel",
     "x",
     "×",
+    "✕",
     # "Back" is a safe dismiss on a paid popup (same as pressing Back) —
     # the Bumble compliment picker has a Back node, no X.
     "back",
 )
+# Prefer an explicit Close / X over Back when both are in the tree
+# (live compliments composer: top-left X, task_0b0731aec95c2fdd).
+_DISMISS_RANK = {
+    "close": 0,
+    "x": 0,
+    "×": 0,
+    "✕": 0,
+    "not now": 1,
+    "no thanks": 1,
+    "no, thanks": 1,
+    "maybe later": 1,
+    "later": 1,
+    "skip": 2,
+    "dismiss": 2,
+    "cancel": 2,
+    "back": 9,
+}
+
+
+def _is_compliments_interrupt(blocked: str = "", tree: str = "") -> bool:
+    """True on the compliments composer / 'Second time's a charm' picker.
+
+    Live abort (9 Dec 2026 task_0b0731aec95c2fdd): full-screen composer with
+    '3 Compliments left' pill — close with X / Back, never send or buy.
+    """
+    blob = f"{blocked} {visible_ui_text(tree)}".lower()
+    if "compliments left" in blob:
+        return True
+    if "second time" in blob and "charm" in blob:
+        return True
+    if "compliment" in blob and (
+        "stand out" in blob or "already liked" in blob or "bees" in blob
+    ):
+        return True
+    return False
 
 
 def _paid_popup_dismiss(tree: str) -> Optional[Tuple[int, int, str]]:
     """Free close control on a paid popup: (x, y, label) or None."""
-    best = None
+    best: Optional[Tuple[int, int, str]] = None
+    best_rank = 99
     for n in _visible_nodes(tree):
         lab = (n.get("label") or "").strip()
         low = lab.lower()
@@ -690,8 +727,71 @@ def _paid_popup_dismiss(tree: str) -> Optional[Tuple[int, int, str]]:
             xy = (int(n.get("x") or 0), int(n.get("y") or 0), lab or "Close")
             if xy[0] <= 0 or xy[1] <= 0:
                 continue
-            best = best or xy
+            rank = _DISMISS_RANK.get(low, 5)
+            if best is None or rank < best_rank:
+                best = xy
+                best_rank = rank
     return best
+
+
+def _close_paid_popup_action(
+    *,
+    app: str,
+    label: str,
+    planner: str,
+    dry_run: bool,
+    bulk: Dict[str, Any],
+    st: Dict[str, Any],
+    blocked: str,
+    dismiss: Optional[Tuple[int, int, str]],
+) -> Optional[Dict[str, Any]]:
+    """Tap a free Close / Not now, or Back on compliments, else None."""
+    n_dis = int(bulk.get("_paid_dismiss_n") or 0)
+    if n_dis >= 3:
+        return None
+    if dismiss:
+        bulk["_paid_dismiss_n"] = n_dis + 1
+        bulk["_fixed_top_done"] = False
+        st["bulk_swipe"] = bulk
+        return _fp(
+            {
+                "action": "tap",
+                "x": dismiss[0],
+                "y": dismiss[1],
+                "label": dismiss[2],
+                "reason": (
+                    f"{label} fixed swipe: close paid popup ({blocked}) "
+                    f"with '{dismiss[2]}' — nothing bought ({planner})"
+                ),
+                "planner": planner,
+                "llm_provider": None,
+                "dry_run": bool(dry_run),
+                "_no_llm_handoff": True,
+            },
+            f"{app}_fixed_close_paid_popup",
+        )
+    if app == "bumble" and _is_compliments_interrupt(blocked):
+        # Partial dumps may omit the top-left X (live step_5 had 15 nodes).
+        # Back out of the compliments composer — never send / buy.
+        bulk["_paid_dismiss_n"] = n_dis + 1
+        bulk["_fixed_top_done"] = False
+        st["bulk_swipe"] = bulk
+        return _fp(
+            {
+                "action": "press_button",
+                "button": "back",
+                "reason": (
+                    f"{label} fixed swipe: close compliments screen "
+                    f"({blocked}) with Back — nothing bought ({planner})"
+                ),
+                "planner": planner,
+                "llm_provider": None,
+                "dry_run": bool(dry_run),
+                "_no_llm_handoff": True,
+            },
+            f"{app}_fixed_close_paid_popup",
+        )
+    return None
 
 
 def _fail(reason: str, planner: str, dry_run: bool) -> Dict[str, Any]:
@@ -848,17 +948,22 @@ def plan_fixed_swipe(
         if hit is None:
             done += 1
             bulk["done"] = done
-        else:
+        elif "match" in (hit or ""):
             # Successful like may open a match — count it, then abort.
-            if "match" in hit:
-                done += 1
-                bulk["done"] = done
+            done += 1
+            bulk["done"] = done
             return _fail(
                 f"{label} fixed swipe aborted after swipe: {hit} ({planner})",
                 planner,
                 dry_run,
             )
-        if done >= target:
+        else:
+            # Paid / compliments screen after a swipe (live task_0b0731aec95c2fdd:
+            # "3 Compliments left" composer). Do not abort or count — fall
+            # through so Close / Back can return to the People deck and the
+            # run can keep liking until the target.
+            pass
+        if hit is None and done >= target:
             return _done(
                 f"{label} fixed swipe finished {done}/{target} likes ({planner})",
                 planner,
@@ -938,31 +1043,21 @@ def plan_fixed_swipe(
 
     blocked = bumble_fixed_guard(ui_tree)
     if blocked and "match" not in blocked:
-        # r45: a paid upsell popup (Buy Credits / Premium) with a free Close /
-        # Not now is dismissed, not a dead end. Never taps the paid CTA.
-        dismiss = _paid_popup_dismiss(ui_tree)
-        n_dis = int(bulk.get("_paid_dismiss_n") or 0)
-        if dismiss and n_dis < 3:
-            bulk["_paid_dismiss_n"] = n_dis + 1
-            bulk["_fixed_top_done"] = False
-            st["bulk_swipe"] = bulk
-            return _fp(
-                {
-                    "action": "tap",
-                    "x": dismiss[0],
-                    "y": dismiss[1],
-                    "label": dismiss[2],
-                    "reason": (
-                        f"{label} fixed swipe: close paid popup ({blocked}) "
-                        f"with '{dismiss[2]}' — nothing bought ({planner})"
-                    ),
-                    "planner": planner,
-                    "llm_provider": None,
-                    "dry_run": bool(dry_run),
-                    "_no_llm_handoff": True,
-                },
-                f"{app}_fixed_close_paid_popup",
-            )
+        # r45 / 9 Dec 2026: paid upsell or compliments composer with a free
+        # Close / Not now / Back is dismissed, not a dead end. Never taps a
+        # paid CTA (Rose / Compliment send / Upgrade / Buy / Continue…).
+        closed = _close_paid_popup_action(
+            app=app,
+            label=label,
+            planner=planner,
+            dry_run=dry_run,
+            bulk=bulk,
+            st=st,
+            blocked=blocked,
+            dismiss=_paid_popup_dismiss(ui_tree),
+        )
+        if closed:
+            return closed
     if blocked:
         # Get CTA with no free dismiss after likes: treat Bumble as out of likes
         # so the workflow is completed, not Failed.

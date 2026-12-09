@@ -2120,8 +2120,23 @@ def bumble_dismiss_popup(
             "bumble_popup_enjoying",
         )
 
-    # Full-screen compliments upsell "Second time's a charm"
-    if "second time" in blob and "charm" in blob:
+    # Full-screen compliments upsell / composer ("Second time's a charm"
+    # or "N Compliments left"). Prefer top-left Close/X when present;
+    # otherwise Back — never send a compliment or buy more.
+    if ("second time" in blob and "charm" in blob) or "compliments left" in blob:
+        close = _tree_node_center(tree, "Close", "X", "×", "✕")
+        if close:
+            return _fp(
+                {
+                    "action": "tap",
+                    "x": close[0],
+                    "y": close[1],
+                    "reason": f"Dismiss compliments upsell Close ({planner})",
+                    "planner": planner,
+                    "llm_provider": None,
+                },
+                "bumble_popup_upsell",
+            )
         back = _tree_node_center(tree, "Back")
         if back:
             return _fp(
