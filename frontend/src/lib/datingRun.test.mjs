@@ -188,6 +188,8 @@ console.log('datingRun ok');
   assert.deepEqual(runModesOf('com.getpure.pure').map((m) => m.label), ['Auto tap', 'Auto message']);
   assert.equal(runModesOf('social.breeze.breeze_app').length, 0);
   assert.equal(runModeFor('com.takimi.android', {}), 'likes');
+  assert.equal(runModeFor('enterprises.dating.boo', {}), 'message_likes');
+  assert.equal(runModeFor('enterprises.dating.boo', { 'enterprises.dating.boo': 'likes' }), 'likes');
   assert.equal(hasLikeCap('com.takimi.android', 'likes'), false);
   assert.equal(hasLikeCap('enterprises.dating.boo', 'message_likes'), true);
   assert.equal(hasLikeCap('com.hily.app', 'likes'), true);
@@ -210,6 +212,16 @@ console.log('datingRun ok');
   assert.equal(allowsZeroRunCount(HILY_PKG, 'message_likes'), true);
   assert.equal(allowsZeroRunCount(HILY_PKG, 'likes'), false);
   assert.equal(allowsZeroRunCount('com.bumble.app'), false);
+  const { zeroMessagesWrongModeError } = await import('./datingRun.ts');
+  assert.equal(
+    zeroMessagesWrongModeError(BOO_PKG),
+    'Boo: choose Auto message + like to use 0 messages'
+  );
+  assert.equal(
+    zeroMessagesWrongModeError(HILY_PKG),
+    'Hily: choose Message + likes to use 0 messages'
+  );
+  assert.ok(!/-/.test(zeroMessagesWrongModeError(BOO_PKG)), 'no dashes in UI text');
   const zero = parseRunCount(BOO_PKG, '0', undefined, 'message_likes');
   assert.equal(zero.ok, true);
   assert.equal(zero.ok && zero.n, 0);

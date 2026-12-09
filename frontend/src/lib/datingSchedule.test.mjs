@@ -12,6 +12,12 @@ import {
   validTime,
   workflowStepsLabel,
 } from './datingSchedule.ts';
+import {
+  BOO_PKG,
+  DEFAULT_LIKES,
+  HILY_PKG,
+  runModeFor,
+} from './datingRun.ts';
 
 assert.equal(validTime('09:30'), true);
 assert.equal(validTime('24:00'), false);
@@ -98,5 +104,42 @@ assert.equal(
   ),
   'Bumble x2 then Hinge'
 );
+
+// Re-added Boo with no mode → message_likes; count 0 + Max likes saves
+assert.equal(runModeFor(BOO_PKG, {}), 'message_likes');
+assert.equal(runModeFor(HILY_PKG, {}), 'message_likes');
+const booZero = scheduleBody({
+  enabled: true,
+  items: [
+    {
+      app: BOO_PKG,
+      runs: 1,
+      count: 0,
+      // no mode — same as toggleItem re-add before mode is set
+      likes: DEFAULT_LIKES,
+    },
+  ],
+  time: '20:00',
+  days: [],
+  dry_run: false,
+  device_id: 'android_x',
+  run_mode: 'manual',
+});
+assert.equal(booZero.items[0].mode, 'message_likes');
+assert.equal(booZero.items[0].count, 0);
+assert.equal(booZero.items[0].likes, DEFAULT_LIKES);
+
+const booLikesOnly = scheduleBody({
+  enabled: true,
+  items: [{ app: BOO_PKG, runs: 1, count: 5, mode: 'likes' }],
+  time: '20:00',
+  days: [],
+  dry_run: false,
+  device_id: 'android_x',
+  run_mode: 'manual',
+});
+assert.equal(booLikesOnly.items[0].mode, 'likes');
+assert.equal(booLikesOnly.items[0].count, 5);
+assert.equal(booLikesOnly.items[0].likes, undefined);
 
 console.log('datingSchedule ok');

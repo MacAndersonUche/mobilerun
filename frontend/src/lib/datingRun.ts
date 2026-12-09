@@ -242,8 +242,9 @@ export function runModeFor(pkg: string, modes: Record<string, string>): RunMode 
   const opts = runModesOf(pkg);
   const hit = opts.find((o) => o.value === modes[pkg]);
   if (hit) return hit.value;
-  if (pkg === HILY_PKG) return 'message_likes';
-  if (opts.length) return opts[0].value; // r50: Taimi / Boo / Pure → first mode
+  // Boo / Hily with no mode → message_likes (0 messages + Max likes allowed)
+  if (pkg === HILY_PKG || pkg === BOO_PKG) return 'message_likes';
+  if (opts.length) return opts[0].value; // r50: Taimi / Pure → first mode
   return 'swipe';
 }
 
@@ -421,6 +422,13 @@ export function parseCountInput(
  */
 export function allowsZeroRunCount(pkg: string, mode?: string): boolean {
   return (pkg === BOO_PKG || pkg === HILY_PKG) && mode === 'message_likes';
+}
+
+/** Clear error when Auto like / Likes only is set with 0 messages. */
+export function zeroMessagesWrongModeError(pkg: string, appLabel?: string): string {
+  const name = (appLabel || (pkg === HILY_PKG ? 'Hily' : pkg === BOO_PKG ? 'Boo' : 'App')).trim();
+  if (pkg === HILY_PKG) return `${name}: choose Message + likes to use 0 messages`;
+  return `${name}: choose Auto message + like to use 0 messages`;
 }
 
 export function parseRunCount(

@@ -203,8 +203,17 @@ def test_dating_run_instruction_routing():
     assert dr.clean_counts({"enterprises.dating.boo": 0}) == {
         "enterprises.dating.boo": 0
     }
+    # No mode → message_likes (same as Hily); count is messages, likes = default 30
     assert (
         dr.instruction_for("enterprises.dating.boo", 9)
+        == "fixed boo message_likes messages 9 likes 30"
+    )
+    assert (
+        dr.instruction_for(
+            "enterprises.dating.boo",
+            9,
+            modes={"enterprises.dating.boo": "likes"},
+        )
         == "fixed boo likes messages 0 likes 9"
     )
 
@@ -252,7 +261,7 @@ def test_dating_schedule_integration():
 
     import pytest
 
-    with pytest.raises(ds.ScheduleError, match="likes per run"):
+    with pytest.raises(ds.ScheduleError, match="Auto message \\+ like"):
         ds.normalize(
             {
                 "time": "10:00",
@@ -263,6 +272,42 @@ def test_dating_schedule_integration():
                         "runs": 1,
                         "count": 0,
                         "mode": "likes",
+                    },
+                ],
+            }
+        )
+
+    # Re-added Boo with no mode → message_likes; count 0 + Max likes saves
+    readd = ds.normalize(
+        {
+            "time": "10:00",
+            "device_id": "android_x",
+            "items": [
+                {
+                    "app": "enterprises.dating.boo",
+                    "runs": 1,
+                    "count": 0,
+                    "likes": 20,
+                },
+            ],
+        }
+    )
+    assert readd["items"][0]["mode"] == "message_likes"
+    assert readd["items"][0]["count"] == 0
+    assert readd["items"][0]["likes"] == 20
+
+    with pytest.raises(ds.ScheduleError, match="Max likes"):
+        ds.normalize(
+            {
+                "time": "10:00",
+                "device_id": "android_x",
+                "items": [
+                    {
+                        "app": "enterprises.dating.boo",
+                        "runs": 1,
+                        "count": 0,
+                        "mode": "message_likes",
+                        "likes": 0,
                     },
                 ],
             }

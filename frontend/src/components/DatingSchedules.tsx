@@ -26,6 +26,7 @@ import {
   isComingSoonApp,
   booMessagesLikesError,
   hilyMessagesLikesError,
+  zeroMessagesWrongModeError,
   BOO_PKG,
   HILY_PKG,
 } from '../lib/datingRun';
@@ -267,14 +268,21 @@ export default function DatingSchedules(props: Props) {
         `${name} runs`
       );
       const mode = runModeFor(i.app, { [i.app]: i.mode || '' });
-      const rc = parseRunCount(
-        i.app,
-        drafts[`${i.app}:count`] ?? String(i.count),
-        `${name} per run`,
-        mode
-      );
+      const countRaw = drafts[`${i.app}:count`] ?? String(i.count);
+      const rc = parseRunCount(i.app, countRaw, `${name} per run`, mode);
       if (!rr.ok) errs.push(rr.error);
-      if (!rc.ok) errs.push(rc.error);
+      if (!rc.ok) {
+        // Explicit Auto like / Likes only + 0: point to message + like mode.
+        if (
+          (i.app === BOO_PKG || i.app === HILY_PKG) &&
+          mode === 'likes' &&
+          String(countRaw).trim() === '0'
+        ) {
+          errs.push(zeroMessagesWrongModeError(i.app, name));
+        } else {
+          errs.push(rc.error);
+        }
+      }
       let likes = i.likes;
       if (hasLikeCap(i.app, mode)) {
         const rl = parseLikeCap(
@@ -457,14 +465,25 @@ export default function DatingSchedules(props: Props) {
   const toggleItem = (pkg: string, target: DatingSchedule, setTarget: (s: DatingSchedule) => void) => {
     if (isComingSoonApp(pkg)) return;
     const has = target.items.some((i) => i.app === pkg);
+    if (has) {
+      setTarget({
+        ...target,
+        items: target.items.filter((i) => i.app !== pkg),
+      });
+      return;
+    }
+    // Re-adding Boo / Hily defaults to message_likes with Max likes (0 messages ok).
+    const mode = hasRunMode(pkg) ? runModeFor(pkg, {}) : undefined;
+    const next: (typeof target.items)[number] = {
+      app: pkg,
+      runs: 1,
+      count: runCountFor(pkg, props.runCounts, mode),
+    };
+    if (mode) next.mode = mode;
+    if (hasLikeCap(pkg, mode)) next.likes = DEFAULT_LIKES;
     setTarget({
       ...target,
-      items: has
-        ? target.items.filter((i) => i.app !== pkg)
-        : [
-            ...target.items,
-            { app: pkg, runs: 1, count: runCountFor(pkg, props.runCounts) },
-          ],
+      items: [...target.items, next],
     });
   };
 

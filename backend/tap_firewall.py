@@ -52,6 +52,7 @@ _LIVE_PAID_REFUSE = (
     "message before match",
     "majorcrush",
     "super like",
+    "super love",
     "superswipe",
     "super swipe",
     "rose",
@@ -69,6 +70,8 @@ _LIVE_PAID_REFUSE = (
     "hinge+",
     "rewind",
     "send a super like",
+    "send super love",
+    "send a super love",
     "send superswipe",
     # Hily Unlock-features message-limit packs (never buy)
     "big bundle",
