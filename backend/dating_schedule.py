@@ -37,6 +37,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 try:
     from dating_run import (
         DEFAULT_LIKES,
+        DEFAULT_MODE,
         HILY_MODES,
         FIXED_APP_MODES,
         LIKE_CAP_MODES,
@@ -51,6 +52,7 @@ try:
 except ImportError:  # pragma: no cover
     from backend.dating_run import (  # type: ignore
         DEFAULT_LIKES,
+        DEFAULT_MODE,
         HILY_MODES,
         FIXED_APP_MODES,
         LIKE_CAP_MODES,
@@ -253,25 +255,36 @@ def normalize(
         if pkg in FIXED_APP_MODES:
             # r50: Boo / Breeze / Taimi / Pure / 3Fun modes (+ Max likes)
             modes_ok = FIXED_APP_MODES[pkg]
-            item["mode"] = mode if mode in modes_ok else modes_ok[0]
+            default_mode = DEFAULT_MODE.get(pkg) or modes_ok[0]
+            item["mode"] = mode if mode in modes_ok else default_mode
             if item["mode"] in LIKE_CAP_MODES.get(pkg, ()):
                 try:
-                    likes = int(it.get("likes") or DEFAULT_LIKES)
+                    # Keep explicit 0 so count=0 + likes=0 can be rejected
+                    # (``or DEFAULT`` would turn 0 into the default).
+                    if (
+                        "likes" in it
+                        and it.get("likes") is not None
+                        and str(it.get("likes")).strip() != ""
+                    ):
+                        likes = int(it.get("likes"))
+                    else:
+                        likes = DEFAULT_LIKES
                 except (TypeError, ValueError):
                     raise ScheduleError("max likes must be a number")
-                item["likes"] = max(1, min(MAX_LIKES, likes))
-            if pkg == "enterprises.dating.boo":
-                likes_n = int(item.get("likes") or 0)
-                if item["mode"] == "likes":
-                    if count < 1:
+                if pkg == "enterprises.dating.boo":
+                    if count == 0 and likes < 1:
                         raise ScheduleError(
-                            "Boo likes mode: set likes per run to 1 or more"
+                            "Boo: set Max likes when messages per run is 0"
                         )
-                elif count == 0 and likes_n < 1:
-                    raise ScheduleError("Boo: set Max likes when messages per run is 0")
-                elif count + likes_n <= 0:
+                    if count + max(0, likes) <= 0:
+                        raise ScheduleError(
+                            "Boo: set messages or Max likes (total must be more than 0)"
+                        )
+                item["likes"] = max(1, min(MAX_LIKES, likes))
+            if pkg == "enterprises.dating.boo" and item["mode"] == "likes":
+                if count < 1:
                     raise ScheduleError(
-                        "Boo: set messages or Max likes (total must be more than 0)"
+                        "Boo Auto like: choose Auto message + like to use 0 messages"
                     )
         items.append(item)
     if not items:

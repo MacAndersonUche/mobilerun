@@ -1,0 +1,17 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<!-- Boo shared-interests Super Love upsell (live task_a34377fddcc83479,
+     9 Dec 2026 ~11:28 GMT, 1080x2400). After a free like, a bottom sheet
+     starts ~y=1140 with "You and Kelly Share 3 Interests!" and SEND SUPER
+     LOVE. A clickable full-screen Dismiss scrim (0,0,1080,2400) sits behind
+     it — tapping its centre (540,1200) hits the sheet, not the dimmed area.
+     Close via Back or the dimmed band above the sheet; never SEND SUPER LOVE. -->
+<hierarchy windows="1" nodes="10" empty="false" mode="compact" packages="enterprises.dating.boo">
+  <w id="active" t="active" p="enterprises.dating.boo" f="1">
+    <n d="Dismiss" c="1" xy="540,1200" b="0,0,1080,2400"/>
+    <n t="You and Kelly Share 3 Interests!" xy="540,1280" b="60,1140,1020,1420"/>
+    <n t="Travel" c="1" xy="200,1520" b="80,1480,320,1560"/>
+    <n t="Music" c="1" xy="440,1520" b="340,1480,540,1560"/>
+    <n t="Food" c="1" xy="680,1520" b="560,1480,800,1560"/>
+    <n t="SEND SUPER LOVE" c="1" xy="540,2100" b="120,2000,960,2200"/>
+  </w>
+</hierarchy>

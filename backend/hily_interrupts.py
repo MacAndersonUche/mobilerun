@@ -62,11 +62,17 @@ _PAID_NEEDLES = (
     "unlock",
     # r49 Tinder
     "super like",
+    "super love",
     "gold",
     "platinum",
     "tinder plus",
     "tinder+",
     "see who likes you",
+    "rose",
+    "rewind",
+    "spotlight",
+    "blast",
+    "crush",
 )
 _SAFE_CLOSE = (
     "not now",
@@ -114,6 +120,8 @@ _NEVER = (
     "5 stars",
     # r49 Tinder: never Super Like / Boost / Gold / Platinum / Plus
     "super like",
+    "super love",
+    "send super love",
     "get gold",
     "get platinum",
     "get tinder",
@@ -122,6 +130,9 @@ _NEVER = (
     "upgrade",
     "get super likes",
     "rewind",
+    "rose",
+    "spotlight",
+    "blast",
 )
 _RE_SEND = re.compile(r"\bsend\b", re.I)
 
@@ -198,10 +209,24 @@ def _send_button(
 
 
 def safe_close(tree: str) -> Optional[Tuple[int, int, str]]:
-    """A free close / dismiss control; never Allow / Buy / Crush / Continue."""
+    """A free close / dismiss control; never Allow / Buy / Crush / Continue.
+
+    Full-screen dismiss/scrim nodes are never tapped at their centre (that
+    lands on the sheet underneath). Prefer the dimmed band above the sheet,
+    or skip so the caller can press Back.
+    """
+    try:
+        from paid_popup import _is_fullscreen_scrim, scrim_close_xy
+    except ImportError:  # pragma: no cover
+        from backend.paid_popup import (  # type: ignore
+            _is_fullscreen_scrim,
+            scrim_close_xy,
+        )
+
     paid = any(p in _blob(tree) for p in _PAID_NEEDLES)
+    nodes = _parse_compact_nodes(tree)
     best = None
-    for n in _parse_compact_nodes(tree):
+    for n in nodes:
         lab = _label(n).lower().strip(" .!")
         nid = str(n.get("id") or "").lower()
         if n.get("x") is None:
@@ -218,6 +243,12 @@ def safe_close(tree: str) -> Optional[Tuple[int, int, str]]:
         if not hit:
             continue
         if paid and lab in ("ok",):
+            continue
+        if _is_fullscreen_scrim(n):
+            alt = scrim_close_xy(n, nodes)
+            if alt:
+                best = alt
+            # Never use the scrim centre; keep looking for a real Close/X.
             continue
         best = (int(n["x"]), int(n["y"]), lab or nid)
         if lab in (
@@ -415,10 +446,13 @@ def handle_interrupt(
     if PKG not in pk:
         return None  # another app — caller reopens Hily
     if chrome(tree):
+        hr.pop("_close_n", None)
         return None  # on Finder / a Hily tab — caller handles it
-    # ---- any other Hily overlay: free close, else Back ----
+    # ---- any other Hily overlay: free close once, else Back ----
     c = safe_close(tree)
-    if c:
+    close_n = int(hr.get("_close_n") or 0)
+    if c and close_n < 1:
+        hr["_close_n"] = close_n + 1
         return _act(
             planner,
             "tap",
@@ -427,6 +461,7 @@ def handle_interrupt(
             x=c[0],
             y=c[1],
         )
+    hr["_close_n"] = 0
     return _act(
         planner,
         "press_button",

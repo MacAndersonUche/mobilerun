@@ -50,6 +50,7 @@ def test_no_false_positives_on_real_screens():
                 "popup_credits",
                 "boost_peak",
                 "super_like_popup",
+                "super_love",
                 "paywall",
                 "infinity",
                 "gold",

@@ -36,15 +36,15 @@ _PRICE_RE = re.compile(
     re.I,
 )
 _PAID_WORDS = re.compile(
-    r"premium|\bgold\b|platinum|\bplus\b|boost|super ?like|superswipe|super swipe|coins?\b"
+    r"premium|\bgold\b|platinum|\bplus\b|boost|super ?like|super ?love|superswipe|super swipe|coins?\b"
     r"|credits?\b|\bvip\b|spotlight|\broses?\b|\bblast\b|upgrade|subscri|\btrial\b|unlock"
     r"|infinity|yubucks|hingex|\bcrush\b|major crush|unlock features|big bundle"
-    r"|unlimited loves|boo infinity|best match faster",
+    r"|unlimited loves|boo infinity|best match faster|shared? interests?",
     re.I,
 )
 _PAID_CTA = re.compile(
     r"^(?:continue|subscribe|upgrade|buy\b.*|get\b.*|try\b.*|unlock\b.*|start (?:free )?trial"
-    r"|send (?:a )?super ?like|purchase|pay\b.*|see plans|view plans"
+    r"|send (?:a )?super ?like|send (?:a )?super ?love|purchase|pay\b.*|see plans|view plans"
     r"|major crush(?:es)?|\d+\s+major crush(?:es)?|top\s+\d+\s+features.*bundle)$",
     re.I,
 )
@@ -66,13 +66,59 @@ _CLOSE_ORDER = (
 )
 _NEVER = re.compile(
     r"continue|\bbuy\b|upgrade|subscribe|\btry\b|\bget\b|unlock|allow|purchase"
-    r"|super ?like\b(?! instead)|boost|\bpay\b",
+    r"|super ?like\b(?! instead)|super ?love|boost|\bpay\b"
+    r"|\brose\b|rewind|spotlight|\bblast\b|\bcrush\b",
     re.I,
 )
+
+# Nearly full-screen scrim / dismiss behind a bottom sheet (e.g. Boo Super Love).
+_SCRIM_MIN_W = 900
+_SCRIM_MIN_H = 1800
 
 
 def _label(n: Dict[str, Any]) -> str:
     return str(n.get("text") or n.get("label") or n.get("desc") or "").strip()
+
+
+def _is_fullscreen_scrim(n: Dict[str, Any]) -> bool:
+    """True when node bounds cover (nearly) the whole screen."""
+    x1, y1, x2, y2 = n.get("x1"), n.get("y1"), n.get("x2"), n.get("y2")
+    if x1 is None or y1 is None or x2 is None or y2 is None:
+        return False
+    return (int(x2) - int(x1)) >= _SCRIM_MIN_W and (int(y2) - int(y1)) >= _SCRIM_MIN_H
+
+
+def _sheet_top_y(nodes: list, scrim: Dict[str, Any]) -> Optional[int]:
+    """Lowest content y1 that is not the full-screen scrim (sheet top)."""
+    tops: list[int] = []
+    for n in nodes:
+        if n is scrim or n.get("y1") is None or n.get("y2") is None:
+            continue
+        if _is_fullscreen_scrim(n):
+            continue
+        y1, y2 = int(n["y1"]), int(n["y2"])
+        if y2 - y1 < 40:
+            continue
+        if y1 > 200:
+            tops.append(y1)
+    return min(tops) if tops else None
+
+
+def scrim_close_xy(n: Dict[str, Any], nodes: list) -> Optional[Tuple[int, int, str]]:
+    """Close target for a full-screen dismiss/scrim: dimmed band above the sheet.
+
+    Never returns the scrim centre (that lands on the sheet). When the sheet
+    top cannot be inferred, returns None so the caller uses Back.
+    """
+    if not _is_fullscreen_scrim(n) or n.get("x") is None:
+        return None
+    sheet_top = _sheet_top_y(nodes, n)
+    if sheet_top is None or sheet_top <= 200:
+        return None
+    # Mid of the dimmed area above the sheet; keep clear of the status bar.
+    y = max(110, min(sheet_top - 80, sheet_top // 2))
+    lab = _label(n).lower().strip(" .!") or "dismiss"
+    return (int(n["x"]), int(y), lab)
 
 
 def is_paid_popup(tree: str) -> bool:
@@ -101,6 +147,21 @@ def is_paid_popup(tree: str) -> bool:
         "boo infinity" in blob_l
         or "unlimited loves" in blob_l
         or "find your best match faster" in blob_l
+    ):
+        return True
+    # Boo shared-interests Super Love upsell (live task_a34377fddcc83479).
+    # Deck chrome that only shows a Super Love chip next to Pass/Like is not
+    # a paid popup — that is handled as a normal card.
+    deck_chrome = any(
+        lab.strip().lower() in ("pass", "like", "x", "✕", "×") for lab in labels
+    )
+    if (
+        not deck_chrome
+        and "super love" in blob_l
+        and (
+            ("share" in blob_l and "interest" in blob_l)
+            or any(_PAID_CTA.match(lab.lower().strip(" .!")) for lab in labels)
+        )
     ):
         return True
     if _PRICE_RE.search(blob):
@@ -252,6 +313,12 @@ def paid_close_target(tree: str) -> Optional[Tuple[int, int, str]]:
             ):
                 if _NEVER.search(lab) and lab != "send like anyway":
                     continue
+                # Full-screen dismiss/scrim: never tap its centre (lands on sheet).
+                if _is_fullscreen_scrim(n):
+                    alt = scrim_close_xy(n, nodes)
+                    if alt:
+                        return alt
+                    continue
                 return (int(n["x"]), int(n["y"]), lab or nid)
     return None
 
@@ -288,6 +355,8 @@ def paid_popup_action(
     if (
         is_boo_infinity_sheet(tree)
         or is_boo_daily_limit_text(tree)
+        or "super love"
+        in " ".join(_label(n) for n in _parse_compact_nodes(tree or "")).lower()
         or (br is not None and br.get("awaiting"))
     ):
         apply_boo_paid_interrupt(tree, st)
@@ -304,7 +373,9 @@ def paid_popup_action(
             },
             "paid_popup_stuck",
         )
-    c = paid_close_target(tree) if n <= 3 else None
+    # One close tap only; if the sheet is still up, fall back to Back
+    # (never repeat the same centre-of-scrim tap ×3).
+    c = paid_close_target(tree) if n <= 1 else None
     if c:
         return _fp(
             {

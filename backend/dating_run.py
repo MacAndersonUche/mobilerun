@@ -154,7 +154,9 @@ BOO_PKG = "enterprises.dating.boo"
 DEFAULT_MODE = {
     TAGGED_PKG: "swipe",
     HILY_PKG: "message_likes",
-    **{k: v[0] for k, v in FIXED_APP_MODES.items()},
+    # Boo with no mode = message_likes (0 messages + Max likes), like Hily.
+    BOO_PKG: "message_likes",
+    **{k: v[0] for k, v in FIXED_APP_MODES.items() if k != "enterprises.dating.boo"},
 }
 RUN_MODES = {TAGGED_PKG: TAGGED_MODES, HILY_PKG: HILY_MODES, **FIXED_APP_MODES}
 # Apps with a "Max likes" box per mode (Hily: both; Boo / Taimi: Message + like)
@@ -234,9 +236,9 @@ def fixed_app_plan(
     is the messages, likes come from the mode's Max likes box. message: the
     card number is the messages."""
     allowed = FIXED_APP_MODES[pkg]
-    mode = (modes or {}).get(pkg) or allowed[0]
+    mode = (modes or {}).get(pkg) or DEFAULT_MODE.get(pkg) or allowed[0]
     if mode not in allowed:
-        mode = allowed[0]
+        mode = DEFAULT_MODE.get(pkg) or allowed[0]
     n = run_count(pkg, count, counts)
     if mode == "likes":
         return mode, 0, n
