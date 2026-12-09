@@ -1,0 +1,10 @@
+<hierarchy windows="1" nodes="8" partial="true" empty="false" mode="compact" packages="com.bumble.app">
+<w id="active" t="active" p="com.bumble.app" f="1" kids="1">
+ <!-- Partial dump of the compliments composer with the Close/X node missing
+      from a11y — planner must Back out, never send/buy. -->
+ <n t="3 Compliments left" xy="820,140" b="640,100,1000,180"/>
+ <n cls="View" xy="540,360" b="80,300,1000,420"/>
+ <n cls="View" xy="300,900" b="80,700,520,1100"/>
+ <n cls="View" xy="780,900" b="560,700,1000,1100"/>
+</w>
+</hierarchy>
